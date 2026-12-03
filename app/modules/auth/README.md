@@ -126,17 +126,18 @@ replaces N and gets a fresh pair from the same session. Once per rotation.
   locks, `repo.lock_retry_candidates` locks the session's other tokens that are unused or have `used_at = P.used_at`
   (id order); `core.refresh.retry_successor` takes N only when it is the one candidate, unused, issued at P's
   `used_at`, and `now < P.used_at + window` (strict). Anything else is reuse.
-- **Replaced:** N's `used_at = issued_at` (`repo.mark_token_replaced`). N sent later is reuse (its successor came
-  later, and P is a second candidate); P sent again is reuse (N is a second candidate); two rotations in one
-  millisecond are reuse too.
+- **Replaced:** N's `used_at = issued_at` (`repo.mark_token_replaced`), a durable trace of every replacement. N
+  sent later is reuse (the retry's token came later; in the rotation's own millisecond, P, used at that time, is a
+  second candidate); P sent again is reuse (N is a second candidate); two rotations in one millisecond are reuse
+  too. The candidates' `used_at = P.used_at` arm carries these: `tests/unit/auth/test_refresh_retry_sql.py` pins it.
 - **Checks on the retry:** the session's maximum age and the user's status, as any refresh (401, no revocation, N
   left as it is); not P's own expiry. The new token lives `REFRESH_TOKEN_TTL_S`.
-- **Logout** with P where a retry would be accepted ends the session as `LOGOUT` (log outcome
-  `LOGOUT_IN_RETRY_WINDOW`, no reuse audit); otherwise a used token ends the family as reuse.
+- **Logout** with P inside the window (its successor unused, no retry taken) ends the session as `LOGOUT` (log
+  outcome `LOGOUT_IN_RETRY_WINDOW`, no audit row: plan Q2); otherwise a used token ends the family as reuse.
 - **Audit:** `auth.refresh_retried` (`entity_id` = the session, `data` = `reason`, `replaced`, `issued`: ids only;
   no key with "token" in it, which the audit's PII check refuses), after the commit in its own transaction like
-  the reuse row; `auth.retry_audit_failed` if it can't be written; the info line `auth.refresh_retried` carries the
-  same ids.
+  the reuse row; `auth.retry_audit_failed` if it can't be written; the info line `auth.refresh_retried`, logged
+  before the audit write, carries the same ids.
 - **Rate limits:** unchanged. A used token is never limited (security M1); the cap bounds it to one pair per
   rotation, and rotations are limited per session.
 - Tests: `tests/integration/test_refresh_retry.py`, `tests/concurrency/test_auth_concurrency.py` (the retry racing

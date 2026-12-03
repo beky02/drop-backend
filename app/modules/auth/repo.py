@@ -133,8 +133,9 @@ _LOCK_RETRY_CANDIDATES: Final = text(
     "WHERE session_id = :s AND id <> :p AND (used_at IS NULL OR used_at = :u) "
     "ORDER BY id FOR NO KEY UPDATE"
 )
-# B16g: a replaced successor is marked used at its own issue time. Its successor (the retry's token) is issued
-# later, so it never links as a previous token, and it is a second candidate if the old token comes again.
+# B16g: a replaced successor is marked used at its own issue time: a second candidate if the old token
+# comes again. Sent itself, it doesn't link: the retry's token is issued later, or, in the rotation's own
+# millisecond, the old token (used at that time too) is a second candidate. Keep the `used_at = :u` arm.
 _MARK_TOKEN_REPLACED: Final = text(
     "UPDATE refresh_tokens SET used_at = issued_at WHERE id = :id AND used_at IS NULL"
 )

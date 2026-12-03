@@ -9,10 +9,13 @@ again after its rotation is a lost-answer retry only when:
 - that one is unused and was issued at `rotated_at` (it is this token's own successor);
 - `now < rotated_at + window_s` (strict).
 
-The caller replaces that successor by setting its `used_at` to its own `issued_at`. A replaced token then
-never links as a predecessor (its successor came later), and when the same old token comes again, the
-replaced token is a second candidate (its `used_at` equals `rotated_at`): one retry per rotation. Two
-rotations in one millisecond also give two candidates, so every edge falls back to reuse.
+The caller replaces that successor by setting its `used_at` to its own `issued_at`. When the same old token
+comes again, the replaced token is a second candidate (its `used_at` equals `rotated_at`): one retry per
+rotation. A replaced token sent later never links either: the retry's token is issued after it, and when the
+retry lands in the rotation's own millisecond (so the retry's token *is* issued at the replaced token's
+`used_at`), the old token, used at that same time, is a second candidate. Two rotations in one millisecond
+also give two candidates, so every edge falls back to reuse. The caller's candidate set must therefore keep
+the `used_at = rotated_at` arm.
 """
 
 from __future__ import annotations

@@ -85,7 +85,7 @@ async def test_lost_answer_retry_issues_a_fresh_pair(api: ApiRig) -> None:
     a_row, b_row, c_row = [await _token_row(api, s["refreshToken"]) for s in (a, b, c)]
     assert a_row.session_id == b_row.session_id == c_row.session_id  # the same session
     assert b_row.used_at == b_row.issued_at  # B is replaced (its mark)
-    assert c_row.used_at is None and c_row.issued_at > b_row.issued_at
+    assert c_row.used_at is None and c_row.issued_at >= b_row.issued_at  # the same ms is legal
     assert [reason for _, reason in await _sessions(api)] == [None]
     [audit] = await _audits(api, RETRIED)
     assert (audit.entity, audit.entity_id) == ("auth_session", c_row.session_id)

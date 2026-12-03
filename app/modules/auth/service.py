@@ -231,6 +231,15 @@ async def refresh(engine: AsyncEngine, keys: JwtKeys, settings: Settings, token:
     if reused_by is not None and session_id is not None:
         await _audit_reuse(engine, reused_by, session_id)
     if retried is not None:
+        # ids only (rule 11): logged before the audit write, so a crash between the commit and the row leaves
+        # this line (security review NIT 1); `used_at = issued_at` on the replaced token is the durable trace
+        log.info(
+            "auth.refresh_retried",
+            user_id=str(retried.user_id),
+            session_id=str(retried.session_id),
+            replaced=str(retried.replaced),
+            issued=str(retried.issued),
+        )
         await _audit_retry(engine, retried)
     if issued is None:
         level = log.warning if outcome == REUSE_DETECTED else log.info
@@ -243,14 +252,6 @@ async def refresh(engine: AsyncEngine, keys: JwtKeys, settings: Settings, token:
     user_id, sid, new_token, consent = issued
     if retried is None:
         log.info("auth.refresh", user_id=str(user_id), session_id=str(sid))
-    else:  # ids only (rule 11): the audit row's backstop
-        log.info(
-            "auth.refresh_retried",
-            user_id=str(user_id),
-            session_id=str(sid),
-            replaced=str(retried.replaced),
-            issued=str(retried.issued),
-        )
     return issue(keys, settings, user_id, sid, new_token, consent)
 
 

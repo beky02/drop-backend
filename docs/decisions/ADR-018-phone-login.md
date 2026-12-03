@@ -326,10 +326,23 @@ player out and cost a new SMS code. The owner said yes (through drop-frontend's 
 - **No migration:** a rotation stamps the old token's `used_at` and its successor's `issued_at` from one `now`, so
   the link is an equality (`app/core/refresh.py`); two rotations in one millisecond, or a second retry, leave two
   candidates and fall back to reuse.
-- **What it costs:** someone who sends a stolen copy of a token within 30 s of its rotation, while its successor is
-  unused, takes the next pair and holds the session **until the real holder's next refresh**, which sends the
-  replaced token: reuse, and everyone is signed out (detection holds, later). Before B16g that copy was reuse at
-  once. The window to exploit is 30 s and one retry per rotation; the takeover lasts until that next refresh. The used-token path has no rate limit (B06 security M1); the cap bounds
+- **What it costs** (security review MINOR 1; each follows from the approved rule, nothing more):
+  - **A stolen old copy:** someone who sends a stolen copy of a token within `REFRESH_RETRY_WINDOW_S` of its
+    rotation (30 s as the contract promises; the setting is bounded at 60), while its successor is unused, takes
+    the next pair. Before B16g that copy was reuse at once. They hold the session **until the real holder's next
+    refresh**, which sends the replaced token: reuse, and everyone is signed out. For an active holder that is
+    about 15 minutes (their access token's life); if the holder never refreshes again (the app unused, the phone
+    lost), up to `SESSION_MAX_AGE_S`, 90 days from the login.
+  - **Detection is not guaranteed:** the taker can log out with the token they got (an unused token: a plain
+    `LOGOUT`), or the session can reach its maximum age first; the holder's next refresh then answers 401
+    (`SESSION_REVOKED` / `SESSION_TOO_OLD`) and no `REUSE_DETECTED` row is written. The `auth.refresh_retried`
+    row (and the replaced token's `used_at = issued_at`) remains.
+  - **The mirror case:** someone steals the *current* token X and rotates it first; if the holder's own refresh
+    with X comes within the window, it is taken as the retry and the taker's token is replaced. The taker's
+    access token keeps working for up to 15 minutes, and no alarm fires unless they refresh again (then reuse,
+    and everyone is signed out). Before B16g the holder's refresh revoked the session and that access token at
+    once.
+  - The window to exploit is 30 s and one retry per rotation. The used-token path has no rate limit (B06 security M1); the cap bounds
   it to one pair per rotation, and rotations are limited per session.
 - **Visible:** every retry writes `auth.refresh_retried` (ids only: the session, the replaced and the issued token
   ids) after the commit, in its own transaction like the reuse row; a failed write is logged
