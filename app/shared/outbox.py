@@ -10,8 +10,9 @@ Topics map to Redis channels in the relay:
 - `drops` → channel `drops`: drop lifecycle for workers and the API's shared-read cache, never forwarded to
   sockets: `drop.published` (B05, B10 new-drop alerts), B07's `drop.closed` and `drop.cancelled`, and B31a's
   `drop.started`, `drop.paused`, `drop.resumed`, `drop.rescheduled` (the API ends its drop copies on each
-  message; the notifications worker passes these four). `drop.postponed` is only on rows from before B25a (the
-  old funding gate's refund notice). Bids and joins never write here.
+  message; the notifications worker passes these four). Each is written just before the change's `drop.<id>`
+  event (`lifecycle.service._drop_changed`), so the relay publishes it first. `drop.postponed` is only on rows
+  from before B25a (the old funding gate's refund notice). Bids and joins never write here.
 - `user.<user_id>` → channel `user:<user_id>` (B06): private events for one user's sockets only (`you`).
 
 The relay publishes each stored payload unchanged (ADR-012). Payloads are JSON without floats (the same rule

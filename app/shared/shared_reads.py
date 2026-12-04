@@ -110,8 +110,9 @@ class DropChanges:
     channel and starts it with this. Each message on `drops` is a drop's publish, postpone, start, pause,
     resume, cancel or close (or an old row republished: harmless), and moves `seen` on; its payload isn't
     read. So does every confirmed subscription, the first one included (`on_up`): what was published while
-    there was none is lost (pub/sub keeps nothing). `hearing` is whether a subscription stands now; while it
-    doesn't, a copy lasts its N (plan D4). Callbacks run on the feed's reader task and never block."""
+    there was none is lost (pub/sub keeps nothing). `hearing` is whether a subscription stands now
+    (diagnostic: the cache never reads it; while none stands a copy lasts its N, plan D4). Callbacks run on
+    the feed's reader task and never block."""
 
     def __init__(self) -> None:
         self.seen = 0
@@ -257,10 +258,12 @@ class SharedReadCache:
         """Waits for the read of this key already running, or leads one. A wait lasts at most `bound` from
         that read's start (never more than N, so no replay is older than N: the re-read's MINOR 3). A read
         older than `bound` no longer holds anyone: the next request leads. Waiters whose wait ran out
-        re-gather once: the first takes over and leads, the others wait on it, so a stuck read costs one read
-        more, not one per waiter (the re-read's MINOR 1). After that, or when a read ends with nothing to
-        share, each reads for itself. A read from before a drop change holds no one (B31a): the next request
-        leads."""
+        re-gather once: the first takes over and leads, the others wait on it, so a stuck read costs one
+        read more, not one per waiter (the re-read's MINOR 1). After that, or when a read ends with
+        nothing to share, each reads for itself. A read from before a drop change holds no one (B31a): the
+        next request leads; its waiters, released empty, re-gather as after a stall (the first leads anew,
+        the others wait on it), so a change heard during a burst costs one read more, not one per waiter
+        (concurrency review NIT 2)."""
         bound = min(self.lead_bound_s, read.max_age_s)
         flight = self._in_flight.get(key)
         if flight is None or self._now() - flight.started >= bound or not self._current(flight.seen):
@@ -272,11 +275,13 @@ class SharedReadCache:
             if entry is not None:
                 await self._replay(entry, send)
                 return
-            if finished or second:
+            stale = finished and not self._current(flight.seen)  # B31a: ended empty, from before a change
+            if second or (finished and not stale):
                 break
             current = self._in_flight.get(key)
             if current is None or current is flight or not self._current(current.seen):
-                await self._lead(key, read, scope, receive, send)  # the first whose wait ran out takes over
+                # the first whose wait ran out, or the first waiter of a read from before a change, leads anew
+                await self._lead(key, read, scope, receive, send)
                 return
             flight = current  # another took over: wait on that one, once
         await self._fetch(key, read, scope, receive, send)
@@ -420,11 +425,13 @@ class SharedReadCache:
                 whole = b"".join(chunks)
                 if personal(whole):
                     self._mark_unshared(key, max_age_s)
-                elif self._current(seen):  # else a drop changed meanwhile: `_lead` releases the waiters empty
+                elif self._current(seen):
                     entry = _Entry(tuple(held[0]["headers"]), whole, started, started + max_age_s, size, seen)
                     self._store(key, entry)
                     if flight is not None:
                         self._land(key, flight, entry)
+                elif flight is not None:  # a drop changed meanwhile: the waiters go now, without this answer
+                    self._land(key, flight, None)
                 await flush()
                 return
             await send(message)
@@ -435,8 +442,11 @@ class SharedReadCache:
 
     def _store(self, key: Key, entry: _Entry) -> None:
         """Keeps `entry` unless it is already past its N (a read that ran long) or the entry held is as new or
-        newer (a stuck read finishing after the one that took over: the re-read's MINOR 2). A held entry from
-        before a drop change is replaced whatever its age (B31a)."""
+        newer (a stuck read finishing after the one that took over: the re-read's MINOR 2). A held entry
+        from before a drop change is replaced whatever its age (B31a). Defensive: through `__call__` a stale
+        entry is always dropped by the `_fresh` that precedes a read, and only a current read stores
+        (concurrency review MINOR 1); `test_store_replaces_a_stale_entry_whatever_its_age` calls it
+        directly."""
         held = self._entries.get(key)
         if self._now() >= entry.expires_at:
             return

@@ -21,8 +21,10 @@ or golden change; descriptions only.
   second after an admin's or the engine's change to the drop"; the detail's list names what stays up to 5 s old
   (counts, a LIVE drop's `deadlineAt`, a `joinOpen` that turns with time, a prize's end, the winner's handle) apart
   from `status`, `startAt` and `postponedFromStartAt`, which follow a change within about a second.
-- **Frontend (mini-app):** nothing to build. Keep applying a socket event's own fields (the WS schema's rule): the
-  event and the end of the copies go out together, and a re-read is fresh once the copies are gone. **The bound is
+- **Frontend (mini-app):** nothing to build. Keep applying a socket event's own fields (the WS schema's rule). The
+  server sends the end of the copies just before the drop's socket event (`postponed`, `cancelled`, `paused`,
+  `resumed`, `started`, `closed`), so a re-read on the event is fresh in the common case (not strictly: a Redis
+  failure between the two is retried a second later). **The bound is
   "usually about a second, up to 5 s"**: while the server can't hear changes, a Detail opened in that window can
   still get a copy up to 5 s old and keep it for the app's 10 minutes: your call whether a SCHEDULED drop's answer
   should live that long. **Staging:** the about-a-second rule holds only once both the API (the subscription) and the

@@ -120,6 +120,9 @@ async def test_want_drops_before_the_start_only_records_the_channel() -> None:
     feed = RedisFeed("redis://127.0.0.1:1/0")
     await want_drops(feed)
     assert not feed.up
+    # what `_open` subscribes on every connection, before `on_up` (concurrency review MINOR 2): without it
+    # every API process would report `hearing` while deaf
+    assert feed._wanted == {DROPS_TOPIC}
 
 
 def test_the_relay_poll_keeps_the_contracts_second(telebirr_keys: KeySet) -> None:

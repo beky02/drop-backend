@@ -39,11 +39,36 @@ eviction row; the owner said start it (4 Dec 2026). Summary:
 
 ## 2. Criteria ↔ evidence
 
-(filled in below)
+| AC | Evidence |
+|---|---|
+| 1. each of the seven changes, made by the process that makes it, ends the copies of the detail, by-code and lists; the next read shows the new state | `tests/integration/test_b31a_drop_changes.py` (slow, 6 tests): the API with its own `RedisFeed`, the engine's leader loops (`running_engine`: relay, starter, closer) and real Redis; the cache's clock never moves, so only an eviction can give a fresh answer (`_fresh`: no `Age`). `test_a_publish_and_a_postpone_end_the_copies` (a DRAFT's list → listed at once; `startAt`, `postponedFromStartAt`), `test_a_cancel_ends_the_copies` (status CANCELLED, `joinOpen` false, upcoming → results), `test_a_pause_and_a_resume_end_the_copies_and_a_bid_does_not` (PAUSED / LIVE, `joinOpen`), `test_the_engine_start_ends_the_copies` (SCHEDULED → LIVE, upcoming → live), `test_the_engine_close_ends_the_copies` (LIVE → NO_WINNER, live → results). Each checks the drop's `drops` rows. `Heard.settle` waits until every outbox row is published and every `drops` row published since the first subscription was heard, so no step reads by luck. Green on `e2249b8` (6 in 26–40 s, three runs). |
+| 2. a read in flight across the change never stores or replays the old answer | `tests/unit/test_shared_reads.py`: `test_a_read_in_flight_across_a_drop_change_is_never_kept_or_replayed`, `test_a_request_after_a_drop_change_never_joins_an_older_read`, `test_a_waiter_never_replays_an_entry_from_before_a_change` (the change heard after the leader kept its answer and released its waiters, before they run), `test_a_change_never_touches_a_read_that_isnt_a_drop_read` (control). With the stamp check disabled, the first and third fail and the second hangs (a request joins the older read): checked by hand. The plan's `test_a_stale_entry_is_replaced_whatever_its_age` became part of `test_a_drop_change_ends_every_drop_copy` (the clock never moves, so a copy made after the change is kept only through `_store`'s new rule). |
+| 3. a bid never evicts | `test_a_pause_and_a_resume_end_the_copies_and_a_bid_does_not`: after a bid and a settle (every published `drops` row heard; the bid's own rows published), each read is still the copy, body unchanged; the drop's `drops` rows are only `drop.paused`, `drop.resumed`. Unit: `test_drop_changes_count_only_the_drops_channel`. |
+| 4. Redis down / subscription lost: the bound holds; a re-subscription ends every copy | `test_a_lost_subscription_keeps_the_bound_and_a_new_one_ends_every_copy` (slow: the API's feed through `TcpProxy`; cut → a cancel it can't hear → the copy until N → fresh at N; a second cancel unheard; restore → a new confirmed subscription → the detail and the list are fresh within their N). Unit: `test_down_keeps_the_bound_and_up_ends_every_drop_copy`; wiring `tests/unit/test_api_drop_feed.py` (5 tests: `drops` asked before the start, started with the app's `DropChanges`, stopped at shutdown; none with the cache off; `build_drop_feed` per surface; the pre-start ask; the relay poll's cap). |
+| 5. B31's tests green; drift passes; the sentence matches what is built | `test_b31_shared_reads.py`, `test_drops_api.py` (incl. `test_cache_headers`) and the B31 unit tests green, unchanged; `make openapi`: contract drift OK; `tests/contract/test_b31_contract.py`: `test_a_drop_change_ends_the_drop_copies` (the seven changes; the reads it names = `SHARED_READS` with `drop_state`; about a second; the fallback; what no change ends), `test_each_drop_read_says_a_change_ends_its_copy` (the plan's `test_each_drop_read_points_to_the_rule`), `test_a_result_and_the_winners_keep_their_n`. |
+| the new `drops` events | the slow tests above; `tests/integration/test_notifications.py::test_the_cache_events_queue_nothing` (the plan's `test_the_new_drops_events_queue_nothing`): nothing queued with registrants and fans, the cursor passes them. |
+| the table | `test_the_drop_state_reads`. |
 
 ## 3. Runs
 
-(filled in below)
+- **`make check`** on `e2249b8`: green — 5,007 passed, 1 skipped; ruff, mypy, import-linter (6 contracts kept).
+- **`make openapi`** (contract drift): OK.
+- **Slow files by file** on `e2249b8`, on AC power at load 15–16: `test_b31a_drop_changes.py`, `test_b31_shared_reads.py`,
+  `test_drops_api.py`, `test_engine_lifecycle.py`, `test_admin_lifecycle_api.py`, `test_admin_postpone_api.py`,
+  `test_admin_drops_api.py`, `test_notifications.py`, `test_api_startup.py`, `test_gateway_feed.py`: **259 passed** in
+  250 s.
+- **After the review fixes** (see §4): (filled in below)
+- **`tools/timing_scan.py`:** nothing unlisted (the start and close tests first raced a 5 s start and a 4 s deadline
+  against their first reads; they now make their copies before the engine runs, so there is no race to list).
+- **Not run (owed, BACKLOG §3, the owner's standing word of 27 Nov 2026):**
+  - `make gate`: `DRY=1` picks **154 of 190 slow files, 2,510 tests** (`tests/_api.py`'s `start_api` gained a
+    parameter, so every suite that starts the API is reached).
+  - `make perf AB=main`: perf paths `app/entrypoints/api.py` (the HTTP stack), `app/modules/lifecycle/service.py`
+    (the engine: one insert more in start, pause, resume and postpone under the drop lock) and
+    `app/modules/live/interface.py` (a re-export); `DRY=1` picks **19 perf tests**: `test_b09d_flood` ×2,
+    `test_bid_perf` ×3, `test_bid_wallet_wait` ×4, `test_engine_close_latency` ×2,
+    `test_gateway_fanout_load::test_5000_sockets_50_bids_per_s_p95_under_1s`, `test_join_wallet_wait` ×3,
+    `test_b09b_reconcile` ×2, `test_wallet_wait` ×2. One quiet-slot run can cover B31's owed perf too.
 
 ## 4. Reviews
 

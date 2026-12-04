@@ -26,6 +26,7 @@ from app.shared.shared_reads import (
     SHARED_READS,
     DropChanges,
     SharedReadCache,
+    _Entry,
     has_authorization,
     shared_read,
 )
@@ -891,7 +892,11 @@ async def test_a_request_after_a_drop_change_never_joins_an_older_read() -> None
     stuck = asyncio.create_task(_get(cache, "/v1/drops", query=b"status=live"))
     await _all_waiting([stuck], route, calls=1)
     _heard(changes)
-    assert (await _get(cache, "/v1/drops", query=b"status=live")).json() == {"n": 2}
+    after = asyncio.create_task(_get(cache, "/v1/drops", query=b"status=live"))
+    for _ in range(100):  # turns of the loop, no clock: a request that joined the older read would still wait
+        await asyncio.sleep(0)
+    assert after.done(), "the request after the change joined the read from before it"
+    assert after.result().json() == {"n": 2}
     hold.set()
     assert (await stuck).json() == {"n": 1}
     replay = await _get(cache, "/v1/drops", query=b"status=live")
@@ -916,8 +921,8 @@ async def test_a_waiter_never_replays_an_entry_from_before_a_change() -> None:
     await _all_waiting([leader, *waiters], route, calls=1)
     hold.set()
     assert (await leader).json() == {"n": 1}
-    assert all(a.json()["n"] > 1 for a in await asyncio.gather(*waiters))
-    assert (await _get(cache, DROP)).json()["n"] > 1
+    assert [a.json() for a in await asyncio.gather(*waiters)] == [{"n": 2}] * 3  # re-gathered: one read
+    assert (await _get(cache, DROP)).json() == {"n": 2} and route.calls == 2
 
 
 async def test_a_change_never_touches_a_read_that_isnt_a_drop_read() -> None:
@@ -953,3 +958,96 @@ async def test_down_keeps_the_bound_and_up_ends_every_drop_copy() -> None:
     fresh = await _get(cache, DROP)
     assert fresh.json() == {"n": 4} and b"age" not in fresh.headers
     assert b"age" in (await _get(cache)).headers  # `/winners` keeps its N
+
+
+async def test_the_waiters_of_a_read_from_before_a_change_regather() -> None:
+    """Concurrency review NIT 2: released empty, they don't each read: the first leads anew, the others wait
+    on it (one read more for the change, not one per waiter)."""
+    hold = asyncio.Event()
+    route, clock, changes = Route(hold_first=hold), Clock(), DropChanges()
+    cache = _cache(route, clock, changes=changes)
+    leader = asyncio.create_task(_get(cache, DROP))
+    await _all_waiting([leader], route, calls=1)
+    waiters = [asyncio.create_task(_get(cache, DROP)) for _ in range(5)]
+    await _all_waiting([leader, *waiters], route, calls=1)
+    _heard(changes)
+    hold.set()
+    assert (await leader).json() == {"n": 1}
+    answers = await asyncio.gather(*waiters)
+    assert [a.json() for a in answers] == [{"n": 2}] * 5 and route.calls == 2
+    assert sum(b"age" in a.headers for a in answers) == 4  # one led, four replayed its answer
+    assert cache.in_flight == 0
+
+
+async def test_a_takeover_from_before_a_change_holds_no_one() -> None:
+    """Concurrency review MINOR 3: the stuck read's waiters run out together; the first takes over, and a
+    change is heard as its read starts. The next one doesn't wait on that takeover (from before the change):
+    it leads anew, and the takeover's answer is never kept."""
+    hold_first, hold_second = asyncio.Event(), asyncio.Event()
+    route, clock, changes = Route(hold_first=hold_first, hold_second=hold_second), Clock(), DropChanges()
+
+    async def heard_as_the_takeover_starts(scope: Scope, receive: Receive, send: Send) -> None:
+        if route.calls == 1:  # this is the second call: the takeover, stamped before the change
+            _heard(changes)
+        await route(scope, receive, send)
+
+    cache = SharedReadCache(
+        heard_as_the_takeover_starts,
+        max_bytes=1 << 20,
+        route_path=lambda scope: str(scope["path"]),
+        now=clock,
+        wait=clock.wait,
+        changes=changes,
+    )
+    stuck = asyncio.create_task(_get(cache, DROP))
+    await _all_waiting([stuck], route, calls=1)
+    waiters = [asyncio.create_task(_get(cache, DROP)) for _ in range(3)]
+    await _all_waiting([stuck, *waiters], route, calls=1)
+    clock.set(1_000.0 + cache.lead_bound_s)  # every waiter's bound runs out at once
+    for _ in range(100):
+        await asyncio.sleep(0)
+    assert route.calls == 3  # the stuck read, the takeover from before the change, one read after it
+    hold_second.set()
+    hold_first.set()
+    assert sorted(a.json()["n"] for a in await asyncio.gather(*waiters)) == [2, 3, 3]
+    assert (await stuck).json() == {"n": 1}
+    replay = await _get(cache, DROP)
+    assert replay.json() == {"n": 3} and b"age" in replay.headers
+    assert route.calls == 3 and cache.in_flight == 0
+
+
+async def test_a_waiters_own_read_from_before_a_change_is_not_kept() -> None:
+    """Concurrency review MINOR 3: the leader fails, so its waiter reads for itself (no flight); a change
+    heard during that read: its client gets the answer, the cache keeps nothing."""
+    first, second = asyncio.Event(), asyncio.Event()
+    route = Route(hold_first=first, hold_second=second, fail_first=True)
+    clock, changes = Clock(), DropChanges()
+    cache = _cache(route, clock, changes=changes)
+    leader = asyncio.create_task(_get(cache, DROP))
+    await _all_waiting([leader], route, calls=1)
+    waiter = asyncio.create_task(_get(cache, DROP))
+    await _all_waiting([leader, waiter], route, calls=1)
+    first.set()
+    await _all_waiting([waiter], route, calls=2)  # the waiter's own read, held
+    with pytest.raises(RuntimeError):
+        await leader
+    _heard(changes)
+    second.set()
+    assert (await waiter).json() == {"n": 2}
+    fresh = await _get(cache, DROP)
+    assert fresh.json() == {"n": 3} and b"age" not in fresh.headers
+
+
+def test_store_replaces_a_stale_entry_whatever_its_age() -> None:
+    """Concurrency review MINOR 1: `_store`'s B31a rule is defensive (through `__call__` the `_fresh` before
+    a read always drops a stale entry first), so it is called directly: a current entry replaces a stale one
+    even when it started earlier (a clock that didn't move, or one read's stamp older than its start)."""
+    changes = DropChanges()
+    cache = _cache(Route(), Clock(), changes=changes)
+    key = (DROP, b"")
+    cache._store(key, _Entry((), b"old", 1_000.0, 1_005.0, 800, changes.seen))
+    _heard(changes)
+    cache._store(key, _Entry((), b"new", 999.0, 1_004.0, 800, changes.seen))
+    assert cache._entries[key].body == b"new" and cache.bytes_held == 800
+    cache._store(key, _Entry((), b"late", 998.0, 1_003.0, 800, changes.seen))  # B31's rule still holds
+    assert cache._entries[key].body == b"new"
