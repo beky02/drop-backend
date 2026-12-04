@@ -6,7 +6,7 @@ session ("for testing i want to start a drop after 5 minutes"). Summary:
 - **A setting, `MIN_START_LEAD_S`:** 900 s (15 minutes) by default; **production refuses less** at start-up; dev,
   test and staging take 60 s or more. Admin create, publish and a postpone (its request and its approval) use it.
 - **Staging: 60 s**, on the `drop-staging-admin` service (render.yaml). Postman makes a drop **6 minutes** out by
-  default (`startInMinutes`), `tools/staging_drops.py` too (`--start-in 6`, at least 2).
+  default (`startInMinutes`), `tools/staging_drops.py` too (`--start-in 6`, at least 3).
 - **Contract 0.13.40** (patch, descriptions only), with BACKLOG §4's two "next contract patch" rows folded in.
 - **No migration** (head 0024), no golden file, `ErrorCode`, flag, WS event, dependency or money path.
 - Not pushed, not merged. Render untouched; `.env` not read.
@@ -31,8 +31,8 @@ session ("for testing i want to start a drop after 5 minutes"). Summary:
   `settings_of(request).min_start_lead_ms`. No lock, transaction or clock read moved: `now` is still `db_now_ms`,
   read where it was (after the lock for publish and the approval).
 - **`render.yaml`:** `MIN_START_LEAD_S: "60"` on `drop-staging-admin` only (plan D5), with a comment.
-- **`tools/staging_drops.py`:** `MIN_START_IN` 20 → 2 minutes (staging's minute plus a minute for a sleeping admin
-  service), `DEFAULT_START_IN` 6 (`--start-in` default), texts; a server still at 15 minutes answers 422, printed.
+- **`tools/staging_drops.py`:** `MIN_START_IN` 20 → 3 minutes (staging's minute plus the tool's 90 s timeout for a
+  sleeping admin service, `HTTP_TIMEOUT_S`, so the publish still has its minute), `DEFAULT_START_IN` 6 (`--start-in` default), texts; a server still at 15 minutes answers 422, printed.
 - **Postman** (`docs/postman/drop-staging-admin.postman_collection.json`): collection variable `startInMinutes`
   ("6"); the create's pre-request script fills `startAt` that many minutes ahead (6 if the variable is empty or
   not a number). The stale "the server wants startAt 30+ min ahead" comment is gone.
@@ -71,12 +71,16 @@ This Mac on battery (83 %, discharging), load 3.5–4.7, 16 GiB free (97 % used)
 - **`make check`** on `6411b51`: ruff and format clean, mypy on the changed files clean, import-linter kept;
   **1 failed, 5,095 passed, 1 skipped** (88 s). The failure: `tests/contract/test_b17_v2_contract.py::
   test_no_b25a_mark_left`, a wording pin on B25a's "at least 15 minutes away"; updated to 0.13.40's texts and a
-  new pin `test_b25e_the_start_lead_is_the_servers` added (`97f7b08`): that file 99 passed. FINAL_CHECK_PLACEHOLDER
+  new pin `test_b25e_the_start_lead_is_the_servers` added (`97f7b08`): that file 99 passed.
+- **`make check` on the final code `e40a4b0`** (after both reviews' fixes): ruff, format, mypy, import-linter
+  (6 kept, 0 broken), **5,099 passed, 1 skipped**, 0 failed (86 s).
 - **The task's own tests:** `tests/unit/test_b25e_start_lead.py` 21, `tests/unit/core/test_schedule.py` 156,
   `tests/property/test_schedule_props.py` 12 (100 examples; verify runs 500), `tests/unit/test_staging_drops.py` 40,
   `tests/unit/test_render_blueprint.py` 22, `tests/unit/test_admin_create_phases.py` 12,
   `tests/unit/test_admin_product_schema.py`: all passed.
-- **Slow files, by file** (Testcontainers), on `97f7b08`'s code: `tests/integration/test_b25e_start_lead.py` 3,
+- **Slow files, by file** (Testcontainers), on `97f7b08`'s code (the later commits change contract texts, READMEs,
+  docstrings, tests and the staging tool only; `test_render_predeploy.py`, which uses the tool's floor, ran again
+  on `e40a4b0`: 10 passed): `tests/integration/test_b25e_start_lead.py` 3,
   `test_admin_drops_api.py` 81, `test_admin_postpone_api.py` 19, `test_render_predeploy.py` 10,
   `test_admin_lifecycle_api.py` 37, `tests/contract/test_b05_responses_match_contract.py` 4: **154 passed**, none
   failed.
@@ -94,7 +98,53 @@ This Mac on battery (83 %, discharging), load 3.5–4.7, 16 GiB free (97 % used)
 
 ## 4. Reviews
 
-REVIEWS_PLACEHOLDER
+### contract-keeper (on `97f7b08`): 0 BLOCKER, 1 MAJOR, 5 MINOR, 6 NIT
+
+It ran `make openapi` (drift OK), the fast contract tests (335 passed, 1 skipped) and the task's unit files plus
+`tests/unit/live/test_hub.py` (281 passed). Agreed with D7 (no lead in `GET /config`). Fixed in `6fe71b2`:
+- **MAJOR 1:** the new ws-events sentence (and its CHANGELOG bullet) said nothing a sub's answer covers comes after
+  it; but `hub._covered` forwards a buffered lifecycle message at the snapshot's own seq, and a `registered` count
+  made after the read began (`test_hub.py`: `["snapshot","you","resumed","you"]`). Now: nothing newer comes before
+  the answer; what arrives during the read is held and sent after it, without the bids and `you` it covers; a
+  lifecycle message or `registered` count it already reflects may still follow (apply it again, harmless). Pins
+  updated.
+- **MINOR 2, 3:** `app/modules/drops/README.md`'s `publish` line (15 minutes) and `app/modules/admin/README.md`
+  (B07's "30 min", and the publish 409 list): the start lead.
+- **MINOR 4:** the runbook's "set `startInMinutes` to 16 or more" to test the reminder wouldn't work: the fan-out
+  runs once as the window opens, to who has joined then. Now "20 or more, publish at once, testers join before the
+  last 15 minutes" (runbook and §8); the contract's create text and the CHANGELOG say the rule.
+- **MINOR 5:** "15 minutes in production" while production takes 900–86 400: every text now "15 minutes by default
+  and never less in production".
+- **MINOR 6** (board: README's B21j version, BACKLOG 1110, 2354, 2359, a sync row): the project-lead's close, §7.
+- **NITs:** 7 (CHANGELOG: F71 L6 / F12i N3 answered), 8 (postpone wording; the approval's lead is the server's,
+  "the same setting"), 9 (reflow), 10 (the CORS and rate-limit sentences that point at the ingress say production),
+  12 (pin: no "at least 15 minutes" left in the contract) fixed; 11 (a BACKLOG row for V14's read of the lead) to
+  the close.
+Re-read on `6fe71b2`: **no BLOCKER or MAJOR open**, the fixes broke nothing (drift OK, fast contract tests 335
+passed, 1 skipped). Two optional NITs left: the reminder "as their window opens" is within about 5 s of the
+publish for a drop published inside it (the next clause says so), and three long lines in the contract files.
+
+### concurrency-clock (up to `6fe71b2`): 0 BLOCKER, 0 MAJOR, 2 MINOR, 4 NIT
+
+Rule 2 holds: the DB clock is read where it was in all four paths (create after the key lock; publish after `FOR
+UPDATE`; the request on `peek.now`; the approval after key → drop → approval locks); no new `datetime.now`,
+`time.time` or `monotonic`; lock order and transaction scope unchanged (`settings_of` reads memory). The request
+and the approval pass the same setting; `lead_ms` is required in the service, no other caller. A 60 s lead breaks
+nothing it checked: the engine's 1 s tick, the reminders' 5 s tick and once-per-start mark, NEW_DROP's expiry,
+B31a's copies, the lobby, `join_open`, the deploy guards, the postpone SMS. Timing: no B25e entry in the scan; it
+ran the task's fast files and `test_b13_gate.py` (420 passed, 1 skipped). Perf "no change expected" fair: no picked
+perf test times postpone, create or publish. Fixed in `e40a4b0`:
+- **MINOR 1:** the plan named 2 perf files; the selection picks 19 perf tests in 8 files and 156 slow files (a
+  run over 15 minutes): the plan now says so (the report had the right numbers).
+- **MINOR 2:** `MIN_START_IN = 2` left the publish no slack after a cold admin service (90 s timeout, "about a
+  minute" to wake): now **3** (`HTTP_TIMEOUT_S`), asserted against the lead plus the timeout; the runbook says 3.
+- **NIT 3:** `lifecycle.postpone`'s docstring: "the same setting the request checked, read now, not stored".
+- **NIT 4:** a scan (`test_every_app_call_passes_the_lead`): every call from `app/` to `validate_schedule` /
+  `validate_postpone` names `lead_ms`.
+- **NIT 5:** the report's placeholders: filled.
+- **NIT 6** (left): `tests/unit/test_b25e_start_lead.py` imports `_deployed` from `tests/unit/test_client_config.py`,
+  as that module imports its helpers from `test_shared_basics.py`: the existing pattern; a shared helper module
+  would move three tests' helpers, out of scope.
 
 ## 5. Deviations and doc conflicts
 
@@ -113,7 +163,18 @@ REVIEWS_PLACEHOLDER
 
 ## 6. Follow-ups
 
-FOLLOWUPS_PLACEHOLDER
+- **Owed runs (BACKLOG §3):** `make gate` on the final commit (156 of 191 slow files, 2,523 tests: over 15
+  minutes, the owner's to schedule) and `make perf AB=main` on its 19 perf tests (lifecycle is a perf path; no
+  change expected).
+- **The owner's staging steps** (§8): push, Blueprint sync, deploy `drop-staging-admin`, re-import Postman; the
+  first 5-minute drop closes criterion 4 on staging.
+- **drop-frontend syncs 0.13.40** (with 0.13.39): nothing to build; the ws-events sentence answers F71 L6 /
+  F12i N3.
+- **B21j's planned bump moves to 0.13.41** (README's B21j line, BACKLOG's rows naming 0.13.40 for B21j).
+- **V14 (contract-keeper NIT 11):** if the console wants a date picker that knows the floor, an admin-side read
+  of the start lead (additive; the 422's `detail` is text, not a field).
+- **Optional (contract-keeper re-read):** three long lines in the contract files; "as their window opens" is
+  within about 5 s of a publish inside the window.
 
 ## 7. Board changes for the merge (for /pm's board commit)
 
