@@ -669,6 +669,13 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   1 s; every close the app's own (5 hidden, 1 done); tickets 200 whenever online (visible → ticket 0.06–1.1 s,
   ticket → open 0.35–0.6 s); one NETWORK ticket after the Mac's offline spell, retried at `online`. Still needed:
   one drop with the page visible start to close (display kept awake), for the room under bids
+  4 Dec 2026, second log (DR-6ZJXH then DR-QHTV0, one desktop browser, page visible): no socket replaced by the
+  network or the server (every close the app's own `done`; one socket through WAITING → LIVE for 10 m 45 s); 3
+  tickets 200 in 130–360 ms, ticket → open 0.35–0.5 s; all 78 API calls 2xx (20 bids). **Slow pongs on DR-QHTV0:** 7
+  over 1 s (1.03–2.86 s) in 20:10:53–20:11:21Z and 20:15:52–20:17:07Z (no bids in the second), with API reads at
+  1.1–1.3 s around 20:14:30Z (normally 130–300 ms). No pause then (/pm: the close is the last bid + 300 s to the
+  ms). The original drops didn't reproduce; B30a's scope is now the slow pongs and reads on the free plan (0.1
+  CPU): one shared cause or capacity — enough for B30a's plan; their wasted Home ticket is theirs
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
   (B09f, B09i, B09k, B09m, login with telebirr)
 - [ ] telebirr's answers to Q1–Q4 (`docs/telebirr.md`) and the legal check — B09 — unblock the real adapter
