@@ -1,5 +1,23 @@
 # Contract changelog
 
+## 0.13.39 — 2026-12-04
+Patch bump (after B31a's 0.13.38). B28a (4 Dec 2026; the owner's decision in /pm's session: the admin API must be
+reachable at a normal https URL on staging, not only through an SSH tunnel): **staging serves the admin endpoints
+at a public address of their own.** Not breaking: no operation, field, status, `ErrorCode`, WS event, migration or
+golden change; descriptions only. Production is unchanged (the admin ingress, its allowlist and the TOTP identity
+proxy).
+- **The admin endpoints rule:** "served only by the admin ingress … reached through the VPN or an IP allowlist"
+  now holds for production; staging serves them at an admin address of their own too (still `/admin/*` only, any
+  other path 404 `NOT_FOUND`), a public https address with no VPN, allowlist or ingress: the admin token is the only
+  check there, and no 403 `FORBIDDEN` comes from an allowlist. The contract names no host (deployment facts stay in
+  the backend's runbook).
+- **`adminBearer`:** in staging the admin tokens are signed by the operators with a staging-only key (there is no
+  identity proxy), as since B28; the token rules (ES256, `typ: at+jwt`, audience `drop-admin`, the roles, at most
+  1 h) are unchanged.
+- **Frontend:** nothing to build. The mini-app never calls admin endpoints. The admin UI (V14) uses the staging
+  admin address when it has one; its browser origin needs the backend's CORS setting first (a V14 step, not a
+  contract change). No request is answered.
+
 ## 0.13.38 — 2026-12-04
 Patch bump (after B16g's 0.13.37). B31a (4 Dec 2026; drop-frontend's request 025, after F64's real-backend smoke: a
 Detail opened a few seconds after a postpone got the shared copy made before it and kept the old start for its

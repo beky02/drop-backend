@@ -48,6 +48,9 @@ check rejects one).
   laptop (D-criterion 5). Free. The alternative the spec names, its own free web service, would put the admin
   surface on a public `onrender.com` URL with no VPN, no IP allowlist and no TOTP proxy: a protection removed,
   so not taken. "Not deployed until V14" would leave staging without drops.
+  *(B28a, 4 Dec 2026: replaced by the owner's decision, staging only. The admin surface is now its own free web
+  service, `drop-staging-admin`, on a public URL, the token its only guard; the worker runs the engine and arq
+  only. See `docs/tasks/B28a/plan.md` and ADR-017's amendment.)*
 - **D3 = migrations in the worker's pre-deploy.** `preDeployCommand: python -m tools.render_launch predeploy` (the
   worker is paid): it creates or updates `drop_app` and `drop_readonly` (criterion 4), then runs
   `alembic upgrade head` as the database's own user (`drop_migrator`). The migrator's credentials reach the
@@ -149,6 +152,9 @@ law) and **concurrency-clock** limited to the supervisor (SIGTERM, a deploy's ov
    public URL (D2: loopback in the worker, reached through the owner's Render account over SSH) and has the owner
    sign tokens on the laptop with a staging-only key (spec item 5). The TOTP proxy stays a production
    requirement (ADR-010); the runbook says so.
+   *(B28a, 4 Dec 2026: by the owner's decision, the admin surface is public on staging, at the
+   `drop-staging-admin` web service's URL, with no ingress, allowlist or TOTP proxy in front: the laptop-signed
+   token is the only guard. Production keeps the admin ingress and the TOTP proxy.)*
 2. `infra/README.md`'s public ingress (nginx: the path allowlist, encoded-path refusal, body limits, the share
    host's server, the read timeout, per-IP socket caps) is absent on Render. What remains: `API_SURFACE=public`
    (404 to every admin path, any spelling), `AdminPathGuard`, the app's body caps and rate limits, Cloudflare in

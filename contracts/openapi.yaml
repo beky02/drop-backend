@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.38
+  version: 0.13.39
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -196,7 +196,8 @@ info:
         `Vary: User-Agent`). Their errors (a 404 included) are `no-store` too.
     - A problem's `detail` never holds a phone number, a code or a token, and no response echoes one back.
     - Admin endpoints (`/admin/*`) use `adminBearer`: an ES256 JWT issued by the admin identity proxy (VPN or IP
-      allowlist + TOTP 2FA, enforced there), never by this API, and never valid as a user token or vice versa.
+      allowlist + TOTP 2FA, enforced there; in staging, signed instead by the operators with a staging-only key),
+      never by this API, and never valid as a user token or vice versa.
       Header `typ: at+jwt`; audience `drop-admin`; a `role` claim of ADMIN, OPS, FINANCE, SUPPORT or COMPLIANCE;
       at most 1 h between `iat` and `exp`. Missing, invalid or expired → 401 `UNAUTHENTICATED`; a role the route
       doesn't allow → 403 `FORBIDDEN`. Admin Idempotency-Keys are scoped to the admin (`sub`). Roles: create and
@@ -207,12 +208,14 @@ info:
       the monthly drop rows = ADMIN, OPS, FINANCE, COMPLIANCE; the monthly compliance CSV = ADMIN, FINANCE,
       COMPLIANCE. Support cases = SUPPORT, OPS. Products (B29): add = ADMIN, OPS;
       list = ADMIN, OPS, FINANCE, COMPLIANCE. An admin path that arrives percent-encoded (`/v1/%61dmin/…`)
-      answers 404. In staging and production the admin endpoints are served only by the admin ingress, an
-      address of its own (one per environment, from ops) reached through the VPN or an IP allowlist. It serves
-      `/admin/*` and nothing else: any other path answers 404 `NOT_FOUND` there, so a console's other calls
-      (e.g. `/drops/*`, `/live/ticket`, `/live`) use the public address. To an address outside its allowlist it
-      answers 403 `FORBIDDEN` itself, without `detail` or `X-Request-ID` (a role the route doesn't allow is the
-      API's 403, with both). On the public address every `/admin/*` path answers 404 `NOT_FOUND`.
+      answers 404. In staging and production the admin endpoints are served only at an admin address of their
+      own (one per environment, from ops). It serves `/admin/*` and nothing else: any other path answers 404
+      `NOT_FOUND` there, so a console's other calls (e.g. `/drops/*`, `/live/ticket`, `/live`) use the public
+      address. In production that address is the admin ingress, reached through the VPN or an IP allowlist: to an
+      address outside its allowlist it answers 403 `FORBIDDEN` itself, without `detail` or `X-Request-ID` (a role
+      the route doesn't allow is the API's 403, with both). In staging (0.13.39) it is a public https address with
+      no VPN, allowlist or ingress: the admin token is the only check there, and no 403 comes from an allowlist.
+      On the public address every `/admin/*` path answers 404 `NOT_FOUND`.
 servers:
   - url: https://api.drop.et/v1
     description: public ingress (the mini-app); `/admin/*` answers 404 here (see the admin endpoints rule)

@@ -22,32 +22,42 @@ The Blueprint is [`render.yaml`](../../render.yaml); the plan behind it is [`doc
 |---|---|---|---|
 | `drop-staging-api` (web) | the mini-app's API (`API_SURFACE=public`: every `/v1/admin/*` path is 404) | free | `0.5c-512mb`, $7/month, before a demo (free sleeps after 15 min idle, then takes about a minute to wake) |
 | `drop-staging-gateway` (web) | the live room, `wss://<gateway>/v1/live` | free | `0.5c-512mb`, $7/month, before a demo (sleeping closes every live socket) |
-| `drop-staging-worker` (background worker) | the drop engine, the arq worker (notices, crons), and the admin API on `127.0.0.1:8002` | `0.5c-512mb`, **$7/month** | already paid: workers have no free plan |
+| `drop-staging-admin` (web) | the admin API (`API_SURFACE=admin`: every path but `/v1/admin/*` and `/healthz` is 404), at its own public URL (B28a) | free | `0.5c-512mb`, $7/month, only if waking it gets in the way (only you call it) |
+| `drop-staging-worker` (background worker) | the drop engine and the arq worker (notices, crons) | `0.5c-512mb`, **$7/month** | already paid: workers have no free plan |
 | `drop-staging-db` (Postgres 16) | the database | free (1 GB, **expires 30 days after creation**) | `0.1c-256mb`, $6/month + $0.30/GB, **before day 30** |
 | `drop-staging-kv` (Key Value) | Redis: rate limits, live tickets, the outbox's pub/sub, the arq queue | free (25 MB, no persistence) | `256mb`, $10/month, before a demo |
 
 What it costs: $7 a month from the first deploy, $13 a month once the database is paid, and $37 a month with
-everything on paid plans for a demo. All of it is in Frankfurt (Render's nearest region to Addis Ababa).
+everything players use on paid plans for a demo ($44 with the admin service paid too; it can stay free). All of
+it is in Frankfurt (Render's nearest region to Addis Ababa).
+
+The three free web services share your workspace's free instance hours (750 a month). A free service uses hours
+only while awake: it sleeps after 15 minutes without requests. If the hours run out, Render suspends the free
+services until the month ends; moving the API and the gateway to paid plans (before a demo) avoids it.
 
 How the pieces fit:
 - **Migrations run in the worker's pre-deploy** (`python -m tools.render_launch predeploy`). It runs as the
   database's own user, `drop_migrator`. It checks the database is staging's, refuses to migrate while a drop
   runs or starts within 30 minutes (20 before B25d), then creates the app roles `drop_app` and `drop_readonly` (or sets their
   passwords again) and runs `alembic upgrade head`.
-- **The worker's processes:** if the engine stops, the worker stops and Render restarts it. If arq or the admin
-  API stops (a Key Value restart ends arq), only that process starts again, after a wait of up to 30 s; the
-  engine keeps closing drops on time.
-- **The API and the gateway wait for it.** They start only once the database is at their code's migration, and
-  wait up to 5 minutes. So deploy the worker first.
-- **The admin API is on no public URL.** It listens on the worker's loopback only. You reach it through your
-  Render account: SSH or the dashboard Shell.
-- **Admin tokens are signed on your laptop**, with a staging key that never goes to Render.
+- **The worker's processes:** if the engine stops, the worker stops and Render restarts it. If arq stops (a Key
+  Value restart ends it), only arq starts again, after a wait of up to 30 s; the engine keeps closing drops on
+  time.
+- **The API, the admin service and the gateway wait for it.** They start only once the database is at their
+  code's migration, and wait up to 5 minutes. So deploy the worker first.
+- **The admin API has its own public URL** (`drop-staging-admin`, B28a). You decided this on 4 Dec 2026, for
+  staging only: there is no VPN, IP allowlist or TOTP sign-in in front of it, as production will have. **The admin
+  token is the only thing that stops a stranger.** It answers only `/v1/admin/*` and `/healthz`; every other path
+  is 404 there, and every `/v1/admin/*` path is 404 on the mini-app's API.
+- **Admin tokens are signed on your laptop**, with a staging key that never goes to Render. A token lasts at most
+  an hour (15 minutes is the usual), and anyone holding it can use the admin API from anywhere until it expires.
 
 ## Before you start (Owner)
 
 You need:
-- **A Render account with two-factor authentication on** (Account settings → Security). The admin API is reached
-  through this account, so its 2FA protects it.
+- **A Render account with two-factor authentication on** (Account settings → Security). The account holds the
+  database, the secrets and the worker's Shell (which has the database owner's password), so its 2FA protects
+  them.
 - **A card on the account**, for the worker ($7/month).
 - **A private Git repository** holding this code (GitHub, GitLab or Bitbucket; step 2). The code has never left
   the laptop: pushing it is your decision. Claude never pushes.
@@ -62,7 +72,8 @@ You need:
   `drop-frontend-gamma.vercel.app` (`render.yaml`). Use the production address, never a per-deploy preview URL
   (it changes every deploy), and keep it at most 30 characters (the code SMS). To change it, replace it everywhere
   in `render.yaml`, push, and redeploy the API, the gateway and the worker.
-- **An SSH key on your laptop** (`~/.ssh/id_ed25519.pub`; `ssh-keygen -t ed25519` makes one).
+- **An SSH key on your laptop** is no longer needed (B28a: the admin API has its own URL). It only adds SSH
+  access to the worker, as an alternative to the dashboard's **Shell** tab.
 
 ## First deploy
 
@@ -125,11 +136,12 @@ These are not the dev keys in `tools/keys/`: staging refuses those.
 
 ### 4. Create the services from the Blueprint (Owner)
 
-1. In Render: **Account settings → SSH public keys → Add**, and paste `~/.ssh/id_ed25519.pub`.
+1. Optional: in Render, **Account settings → SSH public keys → Add**, and paste `~/.ssh/id_ed25519.pub` (only
+   for SSH into the worker; the dashboard's Shell works without it).
 2. **New → Blueprint**, connect your Git provider, and pick the private repository. Render reads `render.yaml`.
-   It lists 5 resources and 2 environment groups.
+   It lists 6 resources and 2 environment groups.
 3. Render asks for the values marked `sync: false`, which are never in the file. Enter each one twice, once for
-   `drop-staging-api` and once for `drop-staging-worker`:
+   `drop-staging-api` and once for `drop-staging-worker` (`drop-staging-admin` asks for none):
    - `AFROMESSAGE_TOKEN`: your token;
    - `SMS_HOURLY_BUDGET_LOGIN` and `SMS_HOURLY_BUDGET_NOTICES`: your numbers;
    - `OTP_ALLOWED_NUMBERS`: the team's phone numbers, comma-separated.
@@ -144,7 +156,8 @@ change the `plan:` line in `render.yaml` to the name the dashboard shows.
 
 Note each service's URL on its page. If Render added a suffix (for example
 `drop-staging-gateway-x1y2.onrender.com`), change `LIVE_WS_URL` in `render.yaml`, commit and push. Render applies
-the change to the group.
+the change to the group. The admin service's URL is the one Postman needs (its `baseUrl`, see
+[From Postman](#from-postman)); nothing in `render.yaml` names it.
 
 ### 5. Upload the secret files (Owner)
 
@@ -159,8 +172,8 @@ Go to **Environment Groups → drop-staging-private → Secret Files → Add Sec
 | `telebirr_merchant_private.pem` | our telebirr merchant key (telebirr is a later phase) |
 | `telebirr_public.pem` | a stand-in for telebirr's key, so that no notify can verify on staging |
 
-Render serves them at `/etc/secrets/<name>`. The group is linked to the API and the worker only, not to the
-gateway.
+Render serves them at `/etc/secrets/<name>`. The group is linked to the API, the admin service and the worker,
+not to the gateway.
 
 ### 6. Deploy in order (Owner)
 
@@ -170,10 +183,11 @@ gateway.
    - `migrating to <head>`
    - `database at <head>`
 
-   Then the worker's log shows `started engine`, `started arq` and `started admin`, `engine_leader_acquired`, and
-   uvicorn on `http://127.0.0.1:8002`.
+   Then the worker's log shows `started engine`, `started arq` and `engine_leader_acquired`.
 2. **`drop-staging-gateway` → Manual Deploy.** Its log shows `database ready for <head>`, then uvicorn.
 3. **`drop-staging-api` → Manual Deploy.** Same.
+4. **`drop-staging-admin` → Manual Deploy.** Same, and its first line from the app is `api_started` with
+   `surface: admin`.
 
 A fresh database has no drops, so the between-drops rules of the later-deploy section don't apply here. B20c's
 break count is 0 on a fresh database, so there is nothing to check.
@@ -226,33 +240,35 @@ Replace the hosts with your services' URLs.
       The public surface serves no admin route.
 - [ ] `curl -s https://drop-staging-gateway.onrender.com/healthz` → `200`; the same for `/livez` (Render's
       health check since B30) and `/readyz` (the gateway's self-probe passes: Key Value and the database answer).
-- [ ] **The admin API through SSH.** The worker's page has **Connect → SSH**, with its address
-      `<srv-…>@ssh.frankfurt.render.com`. Then:
+- [ ] **The admin API at its URL** (B28a). Use the URL from `drop-staging-admin`'s page (here
+      `drop-staging-admin.onrender.com`; Render may have added a suffix). A free service that slept takes about a
+      minute to answer the first call.
 
   ```bash
-  ssh -N -L 127.0.0.1:8002:127.0.0.1:8002 <srv-…>@ssh.frankfurt.render.com
+  curl -s https://drop-staging-admin.onrender.com/healthz
   ```
 
-  In another terminal:
+  `{"status":"ok"}`. Without a token, an admin call answers `401`, and any other path `404`:
+
+  ```bash
+  curl -s -o /dev/null -w '%{http_code}\n' https://drop-staging-admin.onrender.com/v1/admin/drops
+  ```
+
+  ```bash
+  curl -s -o /dev/null -w '%{http_code}\n' https://drop-staging-admin.onrender.com/v1/config
+  ```
+
+  With a token from your laptop:
 
   ```bash
   TOKEN=$(make -s staging-admin-token ROLE=OPS)
   ```
 
   ```bash
-  curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8002/v1/admin/drops
+  curl -s -H "Authorization: Bearer $TOKEN" https://drop-staging-admin.onrender.com/v1/admin/drops
   ```
 
-  The answer is `200` with a list. If Render's SSH doesn't forward the port, use the worker's **Shell** tab
-  instead. Read the token without echoing it (paste, then Enter), then call:
-
-  ```bash
-  read -rs TOKEN && export TOKEN
-  ```
-
-  ```bash
-  python -c "import httpx,os; print(httpx.get('http://127.0.0.1:8002/v1/admin/drops', headers={'Authorization': 'Bearer ' + os.environ['TOKEN']}).text)"
-  ```
+  The answer is `200` with a list. Then `unset TOKEN`.
 - [ ] **The migrator's credentials are only in the pre-deploy.** In the worker's **Shell**:
 
   ```bash
@@ -282,6 +298,10 @@ Replace the hosts with your services' URLs.
      ```bash
      read -rs TOKEN && export TOKEN
      ```
+     Tell the tool where the admin API is (B28a: the admin service's URL, from its page; https only):
+     ```bash
+     export ADMIN_API_URL=https://drop-staging-admin.onrender.com
+     ```
      ```bash
      python -m tools.staging_drops drop --product <the id> --start-in 20
      ```
@@ -304,13 +324,13 @@ Replace the hosts with your services' URLs.
 ## From Postman
 
 B29: the admin API adds catalogue products, so a product and its drop can be made from Postman on the laptop,
-without the worker's Shell. The admin API stays off the public URLs: Postman reaches it through an SSH tunnel to
-the worker's loopback (`127.0.0.1:8002`). The public API answers `404` to every `/v1/admin/*` path.
+without the worker's Shell. B28a: Postman calls the admin service at its own URL, with a token. No tunnel. The
+mini-app's API answers `404` to every `/v1/admin/*` path; the admin service answers only those (and `/healthz`).
 
-1. **Open the tunnel** (one terminal, left open). The address is on the worker's page, **Connect → SSH**:
-   ```bash
-   ssh -N -L 127.0.0.1:8002:127.0.0.1:8002 <srv-…>@ssh.frankfurt.render.com
-   ```
+1. **Find the admin URL:** in Render, open `drop-staging-admin`; its URL is at the top of the page, for example
+   `https://drop-staging-admin.onrender.com` (Render may add a suffix, like `-ab12`). If the service slept (15
+   minutes without calls), the first request takes about a minute; open `<admin URL>/healthz` in a browser first
+   to wake it.
 2. **Sign a token on the laptop** (15 minutes here; at most 1 hour; the key never leaves
    `~/.drop-staging/keys/laptop-only`):
    ```bash
@@ -320,9 +340,12 @@ the worker's loopback (`127.0.0.1:8002`). The public API answers `404` to every 
    `{{vault:drop-staging-admin-token}}`; or paste it into `adminToken`'s current value only (a secret-typed
    variable). Never put it in a shared workspace or an exported file. Signed in to a Postman cloud workspace?
    Clear the history and the console after a session: they keep what was sent. Make a new token when calls
-   answer `401`.
-3. **Import the collection** `docs/postman/drop-staging-admin.postman_collection.json` (File → Import). It holds no
-   token or key. Its variables: `baseUrl` (`http://localhost:8002`), `adminToken`, `productId`, `dropId`. Every
+   answer `401`. The token is the only thing in front of the admin API: whoever has it can call it from anywhere
+   until it expires, so keep the TTL short.
+3. **Import the collection** `docs/postman/drop-staging-admin.postman_collection.json` (File → Import; re-import
+   it after B28a: the old one points at the tunnel). It holds no token or key. Its variables: `baseUrl`
+   (`https://drop-staging-admin.onrender.com`: **set it to the admin URL from step 1**, in the collection's
+   **Variables** tab, with no `/` at the end and no `/v1`), `adminToken`, `productId`, `dropId`. Every
    request sends `Authorization: Bearer {{adminToken}}`; every write sends `Idempotency-Key: {{$guid}}`, a fresh
    UUID per send. To retry a request that timed out without making a second product or drop, send it again with
    the same key: set the header to the UUID of the first try instead of `{{$guid}}`.
@@ -352,8 +375,7 @@ the worker's loopback (`127.0.0.1:8002`). The public API answers `404` to every 
 `PRODUCT_IMAGE_HOSTS` on staging (render.yaml's `drop-staging` group) lists the same hosts as drop-frontend's
 CSP `DROP_IMAGE_ORIGINS`: change both together (drop-frontend's side needs a Vercel redeploy). A product photo on
 any other host is refused with `422 product.image_host`. Production requires the CDN's hosts, DROP-owned only
-(never a host shared between a provider's customers). The tunnel binds the laptop's loopback only
-(`127.0.0.1:8002:…`), whatever `GatewayPorts` says.
+(never a host shared between a provider's customers).
 
 ## Every later deploy
 
@@ -376,12 +398,12 @@ any other host is refused with `422 product.image_host`. Production requires the
      ```
      Then `unset PGPASSWORD` and remove your address again (the Blueprint keeps the list empty). The dump holds
      team phone numbers: keep it out of this checkout (`.gitignore` refuses `*.dump` anyway).
-3. **Push**, then deploy **the worker, then the gateway, then the API**: Manual Deploy on each, waiting for
+3. **Push**, then deploy **the worker, then the gateway, then the API and the admin service**: Manual Deploy on each, waiting for
    **Live**. A release's own deploy note wins over this order (step 4). The API and the gateway wait up to
    5 minutes for the worker's migration. If they're deployed first, they fail without replacing the running
-   version. Once the worker is **Live**, watch its log for a minute: no `arq exited` or `admin exited`. If arq
-   or the admin API can't start, the worker gives up after five tries (about half a minute) and the deploy
-   fails, so Render keeps the old one.
+   version. Once the worker is **Live**, watch its log for a minute: no `arq exited`. If arq can't start, the
+   worker gives up after five tries (about half a minute) and the deploy fails, so Render keeps the old one.
+   **The admin service** (B28a) deploys like the API, after the worker.
 4. **The migrations' own rules** (BACKLOG §3), once there is data:
    - **0016** (B26a), **0020** (B21f), **0021** (B22e): between drops, then the server. To undo: the code first,
      then the migration, between drops. After a failed 0021 downgrade, see its docstring for the index.
@@ -392,10 +414,10 @@ any other host is refused with `422 product.image_host`. Production requires the
      the worker and the gateway together, then the API. After the first postpone, a rollback is a forward fix
      only: 0023's downgrade refuses.
    - **B29** (admin products, contract 0.13.33): no migration. Deploy the worker (its admin API serves the
-     route); the API and the gateway don't change. Since 3 Dec 2026 render.yaml sets `PRODUCT_IMAGE_HOSTS`
+     route; since B28a, the admin service); the API and the gateway don't change. Since 3 Dec 2026 render.yaml sets `PRODUCT_IMAGE_HOSTS`
      (`cms.smcyberzone.com,www.samsungplaza.com.np`, the same hosts as drop-frontend's CSP).
-   - **B25a** (no funding gate, contract 0.13.34): no migration. The engine runs in the worker (with arq and the
-     admin API), so the worker goes first: deploy it between drops, with no drop starting within 30 minutes (an
+   - **B25a** (no funding gate, contract 0.13.34): no migration. The engine runs in the worker (with arq; the
+     admin API too before B28a), so the worker goes first: deploy it between drops, with no drop starting within 30 minutes (an
      old engine still gates a drop at T−30 until the new worker leads). **Create, publish or postpone nothing**
      until the new worker's log shows `engine_leader_acquired`: while the old instance still leads, a drop
      published 15–30 minutes ahead, or just postponed, would be gated at once and its entries refunded. Then
@@ -449,6 +471,19 @@ any other host is refused with `422 product.image_host`. Production requires the
      5. **Rolling the worker back past B25a** needs 0024 undone first (a project decision: step 5; its
         downgrade refuses only while a drop is LIVE or PAUSED and loses nothing), or B25a's SQL meanwhile. To
         anything from B25a on, roll back freely.
+   - **B28a** (the admin API at its own URL, contract 0.13.39; no migration), once:
+     1. Push, then **Blueprints → your Blueprint → Manual Sync** (or the sync Render offers): it creates
+        `drop-staging-admin` and links both groups to it, the private group's secret files included. Its first
+        deploy waits for the database like the API's; nothing else changes.
+     2. Check it: `curl -s https://<admin URL>/healthz` → `{"status":"ok"}` (the smoke checklist's admin item).
+        If its log says `secret files missing`, the files didn't reach it: open **drop-staging-private → Linked
+        services**, check `drop-staging-admin` is listed, and deploy it again.
+     3. Set Postman's `baseUrl` to its URL ([From Postman](#from-postman), step 3).
+     4. **Deploy the worker, between drops** (no drop LIVE or PAUSED, none starting within 30 minutes: its engine
+        restarts). The new worker no longer runs the admin API on its loopback; until it is deployed, the old
+        loopback one keeps answering through the tunnel, which does no harm.
+     5. If you use `tools/staging_drops.py drop` or `list` in the worker's Shell: `export ADMIN_API_URL=<admin
+        URL>` first (the smoke checklist's demo drop).
    - Every later migration: read its task's report for the deploy note before you deploy.
 5. **Rolling back:** each service's **Events** page has **Rollback** to an earlier deploy. Roll back the code,
    never the database. Older code runs on a newer schema: the API and the gateway start when the database is
@@ -463,8 +498,9 @@ any other host is refused with `422 product.image_host`. Production requires the
 |---|---|---|
 | **Before day 30 after the database was created** (the date is on its page). After day 30 it is unreachable; 14 days later Render deletes it with its data. | `drop-staging-db` → `0.1c-256mb` ($6/month) | Back up (step 2 above). On the database's page: **Change instance type**. Then set `plan: 0.1c-256mb` in `render.yaml`, commit and push, so the Blueprint matches. |
 | Before a demo | `drop-staging-api` and `drop-staging-gateway` → `0.5c-512mb` ($7/month each) | Change `plan:` in `render.yaml`, push; or change it on each service's **Settings**, then update the file. |
+| Only if waking it gets in the way | `drop-staging-admin` → `0.5c-512mb` ($7/month) | Same. Players never call it, so it can stay free for a demo. |
 | Before a demo | `drop-staging-kv` → `256mb` ($10/month) | Same. Upgrading a free Key Value instance empties it. That loses only rate-limit windows, live tickets and queued jobs, which the crons queue again. Do it between drops. |
-| Paid worker | already `0.5c-512mb` | Watch its memory on the **Metrics** tab: three processes share 512 MB. If it restarts with out-of-memory, move it to `1c-2g`. |
+| Paid worker | already `0.5c-512mb` | Watch its memory on the **Metrics** tab: two processes share 512 MB (the engine and arq). If it restarts with out-of-memory, move it to `1c-2g`. |
 
 ## Rotating secrets
 
@@ -472,12 +508,12 @@ Rotate **between drops**: the processes still running hold the old values until 
 
 - **The app-role passwords:** `DROP_APP_DB_PASSWORD` is in the `drop-staging-private` group,
   `DROP_READONLY_DB_PASSWORD` in `drop-staging`. **Generate** a new value. Then deploy the worker: its pre-deploy
-  sets the new passwords. Then the gateway, then the API.
+  sets the new passwords. Then the gateway, then the API and the admin service.
 - **`AUTH_HASH_SECRET`** (in `drop-staging-private`): rotating it voids every live login code and sign-up token.
-  **`RATE_LIMIT_KEY_SECRET`** (same group): rotating it only resets the rate-limit windows. Redeploy the API and
-  the worker after either. The gateway's own copies are never used.
+  **`RATE_LIMIT_KEY_SECRET`** (same group): rotating it only resets the rate-limit windows. Redeploy the API, the
+  admin service and the worker after either. The gateway's own copies are never used.
 - **The keys:** run `make staging-secrets` again with `--dir` set to a new empty folder. Replace the five secret
-  files and redeploy the API and the worker. Players' access tokens stop working (they last 15 minutes); the app
+  files and redeploy the API, the admin service and the worker. Players' access tokens stop working (they last 15 minutes); the app
   refreshes them.
 - **An admin token** lives at most an hour (`ADMIN_TOKEN_MAX_TTL_S=3600`), 15 minutes by default. Keep it in a
   shell variable, never in a file, a chat or a ticket. A second admin, for two-admin approvals, signs with
@@ -486,6 +522,11 @@ Rotate **between drops**: the processes still running hold the old values until 
   ```bash
   uv run python -m tools.staging_admin_token --role ADMIN --sub <uuid>
   ```
+
+  **If a token leaks** (pasted somewhere, a shared Postman workspace, a screenshot), it works from anywhere until
+  it expires (B28a: no VPN or allowlist). To stop it at once, end every admin token: run `make staging-secrets`
+  into a new folder, replace only `admin_es256.pub` in `drop-staging-private`, and deploy **the admin service**
+  (only it checks admin tokens). Sign new tokens with the new `laptop-only/admin_es256.pem`.
 
 ## Troubleshooting
 
@@ -498,14 +539,17 @@ Rotate **between drops**: the processes still running hold the old values until 
 | The pre-deploy: `can't create roles (no CREATEROLE)` | Stop (step 6) |
 | The pre-deploy: `the database is at …, which this code doesn't know` | Deploy the code that has that migration; never downgrade |
 | The worker restarts again and again: `stopping: engine exited with …` | The engine's own log lines just above say why. Drops don't close while the engine is down. |
-| The worker logs `arq exited with …: starting it again in … s` (or `admin`) | Usually Key Value restarting: arq comes back by itself, with waits up to 30 s, and the engine keeps closing drops meanwhile. If it never comes back, check Key Value's page. |
-| The worker stops: `arq exited with …, 5 times in a row` (or `admin`) | Right after a deploy: that code's arq (or admin API) can't start; the deploy failed and the old worker runs on. Read the lines above it, and roll back or fix the code. Otherwise: Key Value has been down over half a minute; Render restarts the worker. |
+| The worker logs `arq exited with …: starting it again in … s` | Usually Key Value restarting: arq comes back by itself, with waits up to 30 s, and the engine keeps closing drops meanwhile. If it never comes back, check Key Value's page. |
+| The worker stops: `arq exited with …, 5 times in a row` | Right after a deploy: that code's arq can't start; the deploy failed and the old worker runs on. Read the lines above it, and roll back or fix the code. Otherwise: Key Value has been down over half a minute; Render restarts the worker. |
 | The gateway refuses to start: `LIVE_WS_URL names …, but this gateway is …` | Render gave the gateway another address: set `LIVE_WS_URL` in `render.yaml` to the one it names, push, deploy the gateway, then the API |
 | Someone not on the team says they asked for a code and none came | As designed: only `OTP_ALLOWED_NUMBERS` get codes. Add them (Before you start). |
 | Login codes don't arrive: 503 with a long `Retry-After` | An hourly SMS budget is spent. Wait for the hour, or raise the budget on both the API and the worker. |
 | The live room drops after a quiet spell | The free gateway slept: open its `/healthz`, or move it to a paid plan (above) |
 | **The live room shows "offline"** (sockets open, no countdown) or keeps reconnecting | Check the gateway: `curl -s -w ' %{http_code}\n' https://<gateway>/readyz`, then the same for `/livez` (B30). **Both 200:** the gateway serves. Look for `live_loop_stalled` lines in its log (the free plan's 0.1 CPU starving it: clients replace a socket whose pongs stop for 4–6 s; the owner keeps the free plan for now, 3 Dec 2026, so note the times for B30a), then the client's side. **`/readyz` 503, `/livez` 200:** Key Value or the database is failing and the gateway is riding it out; sockets get 1013 and clients reconnect by themselves. The log's `live_probe_failed` names the step: `feed` or `tickets` → Key Value's page; `database` → the database's page. Don't restart: it can't help. **`/livez` 503** (`live_stuck` in the log): no probe has passed for 30 s; Render restarts the gateway by itself about a minute later. If it hasn't within 2 minutes and Key Value and the database are both available, **Manual Deploy → Restart service**. **Before any restart, capture the spell (B30a):** note the time, then run `curl -s -o /dev/null -w '%{http_code} %{time_total}s\n' https://<gateway>/healthz` (and `/readyz`, `/livez`), then `curl -sS -i -N --max-time 15 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' https://<gateway>/v1/live` (no ticket: a healthy gateway answers `101` and then a close frame at once; write down whether the 101 came, how long it took, and whether anything followed). Then save the gateway's log for the spell (its **Logs** page) and a screenshot of **Metrics** (CPU) into a file outside the repo. Other lines: `live_read_timeout` (a database read given up after 10 s, its sockets closed 1013), `live_feed_down` / `live_feed_lost` (Key Value). |
 | `paid_play.*` or `FLAG_OFF` on joins and bids | `PAID_BIDDING_ENABLED` is off (smoke checklist, the demo drop) |
+| Postman: every admin call `401` | The token expired (make a new one), was signed for another role or key, or `adminToken` isn't set. A `404` instead: `baseUrl` points at the mini-app's API, or ends in `/v1` (it is the bare admin URL) |
+| Postman: the first admin call hangs for about a minute | The free admin service slept after 15 minutes without calls; it answers once awake. Open `<admin URL>/healthz` first. |
+| The admin service's log: ``API_SURFACE='public' from Render ignored: `admin` serves 'admin'`` | Harmless: the launcher keeps it on the admin surface. It means the service's own `API_SURFACE=admin` didn't win over the group's; tell the project. |
 
 ## Keep off on staging
 
@@ -514,14 +558,14 @@ Rotate **between drops**: the processes still running hold the old values until 
 - **`TOPUP_ENABLED`**: telebirr is a later phase. The flag tool refuses it.
 - **Real users and real money.** See the data-law note at the top.
 - **The API's `/docs` and `/openapi.json`** are public on staging, as in dev, and list every route (admin ones
-  included; they answer 404 here). Nothing secret is in them, but a BACKLOG row asks to turn them off outside
+  included; they answer 404 here). The admin service answers 404 to both. Nothing secret is in them, but a BACKLOG row asks to turn them off outside
   dev.
 
 ## What is different from production
 
 | Production design | Staging on Render | Why it is acceptable here |
 |---|---|---|
-| An admin ingress behind a VPN or an IP allowlist, then a TOTP identity proxy that issues the tokens (ADR-010, `infra/README.md`) | The admin API on the worker's loopback, reached through your Render account (2FA, SSH key). Tokens signed on your laptop with a staging-only key. | No public URL serves the admin API. The TOTP proxy remains a production requirement. |
+| An admin ingress behind a VPN or an IP allowlist, then a TOTP identity proxy that issues the tokens (ADR-010, `infra/README.md`) | The admin API at its own public URL (`drop-staging-admin`, B28a), with no VPN, allowlist or TOTP proxy. Tokens signed on your laptop with a staging-only key, at most an hour. | Your decision of 4 Dec 2026, for staging only: the token is the only guard. Staging holds team numbers and demo money only. The admin ingress and the TOTP proxy remain production requirements. |
 | An nginx public ingress: the path allowlist, encoded-path refusal, body limits, the share host's server, the read timeout, per-address socket caps (`infra/deploy/nginx/`) | Render's proxy behind Cloudflare. The API's own `API_SURFACE=public` (404 to every admin path, any spelling), `AdminPathGuard`, body caps and rate limits. | Team traffic only. **Share links (`https://<SHARE_HOST>/d/<code>`) don't open on staging**: nothing serves `/d/` there until drop-frontend's host forwards it to `/v1/share/<code>`. |
 | Redis with per-client credentials, and `arq:*` denied to every client but the worker | One private Key Value instance on Render's private network, shared credentials | Not reachable from outside Render (`ipAllowList: []`) |
 | A synchronous Postgres replica and failover (TDD §1.4); `log_error_verbosity = terse`; chrony slewing the database host's clock | One managed instance. Render runs its clock and its logs. | No failover drills on staging |
@@ -533,7 +577,7 @@ Rotate **between drops**: the processes still running hold the old values until 
 ## For an in-country production
 
 The kit is Render-specific: `render.yaml`, `tools/render_launch.py` and its database URL composition, the
-loopback admin surface, the Cloudflare entries in `TRUSTED_PROXY_IPS`, and the stand-in telebirr key. Production
+public admin web service, the Cloudflare entries in `TRUSTED_PROXY_IPS`, and the stand-in telebirr key. Production
 follows `infra/README.md` instead:
 - an admin ingress with the TOTP identity proxy;
 - the nginx ingress, with the share host;
