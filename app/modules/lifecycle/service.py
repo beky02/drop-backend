@@ -194,13 +194,23 @@ async def _refund_entry(
     return 1, int(reg.entry_fee_santim)
 
 
+async def _drop_changed(conn: AsyncConnection, kind: str, drop_id: uuid.UUID) -> None:
+    """B31a: a change the API's shared drop copies must not outlive, on the `drops` topic (ids only, rule 11),
+    in the change's own transaction, after its drop row's write (the drop lock is held). Publish, cancel and
+    close already had theirs (`drop.published`, `drop.cancelled`, `drop.closed`); start, pause, resume and
+    postpone write `drop.started`, `drop.paused`, `drop.resumed` and `drop.rescheduled`. The notifications
+    worker passes these four (`notifications.service._handle`)."""
+    await enqueue(conn, DROPS_TOPIC, {"type": kind, "dropId": str(drop_id)})
+
+
 # ------------------------------------------------------------------ start
 async def start_drop(
     conn: AsyncConnection, drop_id: uuid.UUID, *, engine_id: uuid.UUID | None = None
 ) -> Outcome:
     """SCHEDULED → LIVE at `start_at` (TDD §5.3): `started_at = now`, the first deadline, the genesis hash,
-    outbox `started`. Whatever its registrations (B25a: no funding gate, O6); a start missed while no engine
-    ran happens late (plan D17: late is late). It touches no registration, wallet or ledger row."""
+    outbox `started` (+ `drop.started` on `drops`, B31a). Whatever its registrations (B25a: no funding gate,
+    O6); a start missed while no engine ran happens late (plan D17: late is late). It touches no registration,
+    wallet or ledger row."""
     drop = await lock_for_lifecycle(conn, drop_id)
     if drop is None or drop.status != "SCHEDULED":
         return Outcome("start", drop_id, "NOTHING", "not SCHEDULED")
@@ -222,6 +232,7 @@ async def start_drop(
             "resetS": reset_seconds(0, drop.phases),
         },
     )
+    await _drop_changed(conn, "drop.started", drop.id)
     late_by = started - to_ms(drop.start_at)
     await _engine_audit(
         conn,
@@ -547,6 +558,7 @@ async def _pause(
         "remainingMs": left,
     }
     await enqueue(conn, drop_topic(drop.id), payload)
+    await _drop_changed(conn, "drop.paused", drop.id)
     data = {"pausedAt": iso_ms(at), "leftMs": left, "lastSeq": drop.last_seq}
     return CommandResult("PAUSED", "drop.paused", data)
 
@@ -597,6 +609,7 @@ async def _resume(
             "pausedTotalMs": total,
         },
     )
+    await _drop_changed(conn, "drop.resumed", drop.id)
     paused_ms = at_ms - paused_at
     data = {
         "deadlineAt": iso_ms(deadline),
@@ -662,9 +675,10 @@ async def postpone(
     start (422: later than the current one, admin create's schedule rules); a refusal rolls the caller's
     transaction back and leaves the request PENDING. Then the drop stays SCHEDULED at `start_at`, its first
     start kept, and outbox `postponed` with the new start. **No money moves**: no ledger row, no registration
-    or wallet touched (entries carry over, O6). No event on the `drops` topic: the worker reads
-    `drop.postponed` as the old funding gate's refund notice (events from before B25a); the caller
-    writes the registrants' notices in this transaction (`notifications.postpone_notices`). The engine needs
+    or wallet touched (entries carry over, O6). On the `drops` topic it is `drop.rescheduled` (B31a: the API's
+    shared copies end), never `drop.postponed`: the worker reads that as the old funding gate's refund notice
+    (events from before B25a) and passes this one; the caller writes the registrants' notices in this
+    transaction (`notifications.postpone_notices`). The engine needs
     nothing: a timer armed for the old start finds it not due under this row's lock and re-arms at the new
     one, and the genesis is computed at the start from the stored start (`_genesis`)."""
     problem = postpone_problem(drop.status, drop.start_at, now)
@@ -680,6 +694,7 @@ async def postpone(
         "postponedFromStartAt": iso_ms(first),
     }
     await enqueue(conn, drop_topic(drop.id), payload)
+    await _drop_changed(conn, "drop.rescheduled", drop.id)
     data = {
         "previousStartAt": iso_ms(drop.start_at),
         "startAt": iso_ms(start_at),
