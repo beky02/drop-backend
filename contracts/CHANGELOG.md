@@ -1,5 +1,30 @@
 # Contract changelog
 
+## 0.13.40 — 2026-12-04
+Patch bump (after B28a's 0.13.39). B25e (4 Dec 2026; the owner's ask in /pm's session: a test drop on staging should
+be able to start about 5 minutes after it is made): **the start lead is the server's setting, 15 minutes in
+production.** Not breaking: no operation, field, status, `ErrorCode`, WS event, migration or golden change;
+descriptions only. Production is unchanged (15 minutes; it refuses to start with less).
+- **Admin create (`AdminDropCreate`'s schedule), publish (and its 409) and the postpone (its request, its approval
+  and its `startAt`):** "at least 15 minutes away" now reads "at least the server's start lead away: 15 minutes in
+  production; a test environment may set it shorter, down to 1 minute". The approval re-checks with the same lead.
+  `guardrail.start_too_soon` (422) and publish's 409 `INVALID_STATE` are unchanged; their `detail` names the lead the
+  server uses ("at least 1 minute" on such a test environment). A drop that starts less than 10 minutes after its
+  publish (or a postpone's new start that close) gets no 15-minute reminder and no DROP_STARTING: their window
+  (15 to 10 minutes before the start, as before) has closed by then.
+- **The ingress paragraph (info, folded in from B28a's review):** labelled production's as a whole. Staging has no
+  such ingress: none of its answers (the encoded-path 400, the 16 KiB 413, the per-address 429, the allowlist 403)
+  comes from one there; a 502 or 504 from the host in front of staging is a lost answer too. Nothing changes in
+  production.
+- **ws-events (the top description, one sentence; drop-frontend's question, F71 L6 / F12i N3):** on one socket, the
+  server's answer to a `sub` (its snapshot, or its lobby) is ordered against that drop's messages: what arrived while
+  it was read is sent after it, minus what it already covers, so nothing it covers comes after it and nothing newer
+  before it. Per socket, not across a replaced one. The gateway already works this way; the contract now says it.
+- **Frontend:** nothing to build. The mini-app never creates, publishes or postpones drops, and a drop's countdown
+  reads `startAt` whatever the lead (on staging a drop may now go from published to live in minutes). No request is
+  answered. **Sync 0.13.40:** generated types unchanged (descriptions only); marks unchanged (B21h 1, B23f 1).
+  B21j's planned bump moves to 0.13.41.
+
 ## 0.13.39 — 2026-12-04
 Patch bump (after B31a's 0.13.38). B28a (4 Dec 2026; the owner's decision in /pm's session: the admin API must be
 reachable at a normal https URL on staging, not only through an SSH tunnel): **staging serves the admin endpoints
