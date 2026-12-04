@@ -48,6 +48,10 @@
       "value": ""
     },
     {
+      "key": "startInMinutes",
+      "value": "6"
+    },
+    {
       "key": "startAt",
       "value": ""
     },
@@ -131,9 +135,11 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "// startAt 40 minutes from now, registration open now (UTC, ms); the server wants startAt 30+ min ahead",
+              "// B25e: startAt startInMinutes from now (6 by default; change it in the collection's Variables), registration",
+              "// open now (UTC, ms). The server's start lead is the floor: 1 minute on staging, 15 minutes in production",
+              "const minutes = Number(pm.collectionVariables.get('startInMinutes')) || 6;",
               "const now = Date.now();",
-              "pm.collectionVariables.set('startAt', new Date(now + 40 * 60 * 1000).toISOString());",
+              "pm.collectionVariables.set('startAt', new Date(now + minutes * 60 * 1000).toISOString());",
               "pm.collectionVariables.set('registrationOpensAt', new Date(now).toISOString());"
             ]
           }

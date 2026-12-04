@@ -104,10 +104,14 @@ caller bug). A join and a cancel write none.
   unlocked.
 - `peek_for_command`: status and deadline with the DB clock, unlocked (an admin's request; the approval re-checks
   under the lock). `admin_view`: any drop for admin responses.
-- Publish needs `start_at` at least 15 minutes away (409 `INVALID_STATE`); create and a postpone's new start need
-  the same (422 `guardrail.start_too_soon`), and create `registrationOpensAt < startAt` (B25a plan D2:
-  `core.schedule.MIN_START_LEAD_MS`, players' notice; B07's 30 minutes and the T−30 registration rule,
-  `guardrail.registration_after_funding_gate`, were the funding gate's, which B25a removed).
+- Publish needs `start_at` at least the start lead away (409 `INVALID_STATE`); create and a postpone's new start
+  (its request and its approval) need the same (422 `guardrail.start_too_soon`), and create
+  `registrationOpensAt < startAt` (B25a plan D2: `core.schedule.MIN_START_LEAD_MS`, 15 minutes, players' notice;
+  B07's 30 minutes and the T−30 registration rule, `guardrail.registration_after_funding_gate`, were the funding
+  gate's, which B25a removed). B25e: the lead is a required `lead_ms` on `create_draft`, `publish` and
+  `check_postpone_start` (and `lifecycle.postpone`), which the admin router takes from `MIN_START_LEAD_S`
+  (`Settings.min_start_lead_ms`: 900 s by default and never less in production; dev, test and staging down to
+  60 s, staging's admin service 60). The texts name it ("at least 1 minute").
 - Migration 0005: `funding_checked_at` (the old gate's mark; written by nothing since B25a), `phase_soon_index`,
   `cancel_reason` (only on a CANCELLED drop), and
   `drops_status_guard`: only the TDD §3.2 transitions (no POSTPONED → SCHEDULED; finals never go back to LIVE).
