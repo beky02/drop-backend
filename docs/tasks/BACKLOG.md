@@ -663,7 +663,12 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   snapshot-wait, silent, pongs-missed, hidden, server-close with code and reason, done), ticket outcomes, slow
   pongs, visibility and network changes; memory only, no ticket, token, phone or handle. Pushed 4 Dec 2026
   (their origin/main `4892c201`, Vercel staging builds from it). Left: the owner's backend redeploy, then one live
-  drop with the log
+  drop with the log. 4 Dec 2026: redeployed; the first logged drop (DR-81ZPF, 19:15–19:26Z) is partial: the
+  Mac's display slept from 19:12Z, so the page was hidden for the whole drop (the app closes its socket 30 s
+  after a hide). 7 sockets: no server-close, open-timeout, snapshot-wait, silent or pongs-missed, no pong over
+  1 s; every close the app's own (5 hidden, 1 done); tickets 200 whenever online (visible → ticket 0.06–1.1 s,
+  ticket → open 0.35–0.6 s); one NETWORK ticket after the Mac's offline spell, retried at `online`. Still needed:
+  one drop with the page visible start to close (display kept awake), for the room under bids
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
   (B09f, B09i, B09k, B09m, login with telebirr)
 - [ ] telebirr's answers to Q1–Q4 (`docs/telebirr.md`) and the legal check — B09 — unblock the real adapter
