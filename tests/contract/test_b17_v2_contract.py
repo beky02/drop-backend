@@ -816,7 +816,8 @@ def test_no_b25a_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
     """B25a (0.13.34) removes the funding gate: no mark names B25a; WS `postponed` always carries both times;
     POSTPONED stays an enum value for old drops, described as no longer produced; the schedule's lead is 15
     minutes (publish, admin create, the postpone's new start) and registration has no T−30 rule. Wording pins
-    (B25 contract-keeper NIT 13): what the frontend reads off these texts."""
+    (B25 contract-keeper NIT 13): what the frontend reads off these texts. B25e (0.13.40): the lead is the
+    server's, 15 minutes in production, down to 1 minute on a test environment."""
     tasks = {mark.task for mark in all_marks()}
     assert "B25a" not in tasks
     postponed = _find(ws_schema_full, ("$defs", "postponed"))
@@ -829,17 +830,42 @@ def test_no_b25a_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
     publish = " ".join(
         _find(contract_full, _op("/admin/drops/{dropId}/{action}", "post"))["description"].split()
     )
-    assert "at least 15 minutes away" in publish and "30 minutes away" not in publish
+    assert "at least the server's start lead away (15 minutes in production" in publish
+    assert "30 minutes away" not in publish and "down to 1 minute" in publish
     create = " ".join(_find(contract_full, (*S, "AdminDropCreate"))["description"].split())
-    assert "at least 15 minutes" in create and "registrationOpensAt before startAt" in create
+    assert "at least the server's start lead in the future (15 minutes in production" in create
+    assert "down to 1 minute" in create and "registrationOpensAt before startAt" in create
     assert "`guardrail.registration_after_funding_gate` is no longer produced" in create
     postpone = " ".join(
         _find(contract_full, _op("/admin/drops/{dropId}/postpone", "post"))["description"].split()
     )
-    assert "less than 15 minutes away" in postpone and "until B25a" not in postpone
+    assert "less than the server's start lead away: 15 minutes in production" in postpone
+    assert "with the same lead" in postpone and "until B25a" not in postpone
     assert "until B25a" not in json.dumps(contract_full)
     entry = _entry("0.13.34")
     assert "Only a cancel refunds" in entry and "Marks removed** (B25a)" in entry
+
+
+def test_b25e_the_start_lead_is_the_servers(contract_full: Doc, ws_schema_full: Doc) -> None:
+    """B25e (0.13.40, descriptions only): the start lead is the server's, 15 minutes in production, in the
+    postpone's `startAt` too; a start under 10 minutes gets no reminder; the ingress paragraph is
+    production's; ws-events orders a sub's answer against the drop's messages (the two rows folded in)."""
+    start_at = _find(contract_full, _op("/admin/drops/{dropId}/postpone", "post"))["requestBody"]["content"][
+        "application/json"
+    ]["schema"]["properties"]["startAt"]["description"]
+    assert "the server's start lead away (15 minutes in production" in " ".join(start_at.split())
+    create = " ".join(_find(contract_full, (*S, "AdminDropCreate"))["description"].split())
+    assert "gets no 15-minute reminder and no DROP_STARTING" in create
+    info = " ".join(contract_full["info"]["description"].split())
+    assert "In production, the ingress in front of the API answers some requests itself" in info
+    assert "This whole paragraph is production's (0.13.40): staging has no such ingress" in info
+    ws = " ".join(ws_schema_full["description"].split())
+    assert (
+        "the server's answer to a sub (its snapshot, or its lobby) is ordered against that drop's messages"
+        in ws
+    )
+    entry = _entry("0.13.40")
+    assert "B25e" in entry and "descriptions only" in entry and "0.13.41" in entry
 
 
 def _changelog() -> str:
