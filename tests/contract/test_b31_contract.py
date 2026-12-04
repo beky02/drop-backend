@@ -1,7 +1,8 @@
 """B31 (contract 0.13.35, plan AC11): the contract says what the server does with the shared reads, and the
 bell's rule. The `Cache-Control` rule names every shared read with the N of `SHARED_READS`, and each read's
 description gives the same N; the bell never polls; `isRegistered` points to `/me/drops`; a mask's opt-out
-still hides it at once. Fast: the contract file only."""
+still hides it at once. B31a (0.13.38): a drop change ends the drop reads' copies (`drop_state`). Fast: the
+contract file only."""
 
 from __future__ import annotations
 
@@ -75,6 +76,52 @@ def test_the_rule_names_every_shared_read_with_its_n(contract: dict[str, Any]) -
 def test_each_read_says_how_old_a_shared_answer_may_be(contract: dict[str, Any], read: SharedRead) -> None:
     description = _flat(contract["paths"][PATHS[read.operation]]["get"]["description"])
     assert f"may be up to {read.max_age_s} s old" in description
+
+
+CHANGES = "(publish, postpone, cancel, pause, resume, start, close"
+
+
+def test_a_drop_change_ends_the_drop_copies(contract: dict[str, Any]) -> None:
+    """B31a (0.13.38): the rule names the seven changes and exactly the reads a change ends (`drop_state`),
+    with the bound the server keeps: about a second, N while it can't hear changes."""
+    rule = _rule(contract)
+    start = rule.index("**An admin's or the engine's change to a drop**")
+    sentence = rule[start : rule.index("An answer from a cache", start)]
+    assert CHANGES in sentence
+    named = {
+        "`GET /drops/{dropId}`": "`GET /drops/{dropId}`" in sentence,
+        "`GET /drops/by-code/{code}`": "`GET /drops/by-code/{code}`" in sentence,
+        "`GET /drops`": "every `GET /drops` page" in sentence,
+        "`GET /winners`": "`GET /winners`" in sentence,
+        "`GET /drops/{dropId}/result`": "/result" in sentence,
+    }
+    assert {op for op, there in named.items() if there} == {r.operation for r in SHARED_READS if r.drop_state}
+    assert "within about a second of the change" in sentence
+    deaf = "can't hear these changes (its event channel down or behind) a copy may still be up to N seconds"
+    assert deaf in sentence
+    assert "a cache outside the server may serve one for up to N seconds" in sentence
+    # what no change ends (contract-keeper MINOR 2): live state, time, and the writes with no `drops` row
+    assert (
+        "Counts, a LIVE drop's `deadlineAt`, a `joinOpen` that turns with time (at `registrationOpensAt`, at "
+        "`deadlineAt`), a prize's end (AWARDED → FULFILLED or FORFEITED) and a winner's handle aren't such "
+        "changes"
+    ) in sentence
+
+
+@pytest.mark.parametrize("read", [r for r in SHARED_READS if r.drop_state], ids=lambda r: r.operation)
+def test_each_drop_read_says_a_change_ends_its_copy(contract: dict[str, Any], read: SharedRead) -> None:
+    description = _flat(contract["paths"][PATHS[read.operation]]["get"]["description"])
+    detail = "An admin's or the engine's change to the drop" in description
+    assert "about a second after an admin's or the engine's change to" in description or (
+        detail and "within about a second" in description
+    )
+
+
+@pytest.mark.parametrize("read", [r for r in SHARED_READS if not r.drop_state], ids=lambda r: r.operation)
+def test_a_result_and_the_winners_keep_their_n(contract: dict[str, Any], read: SharedRead) -> None:
+    """No drop change ends their copies (B31a), and their texts don't say one does."""
+    description = _flat(contract["paths"][PATHS[read.operation]]["get"]["description"])
+    assert "about a second" not in description and "engine's change" not in description
 
 
 @pytest.mark.parametrize("path", ["/winners", "/drops/{dropId}/result"])

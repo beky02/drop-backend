@@ -302,7 +302,9 @@ class Settings(BaseSettings):
     engine_lock_idle_timeout_s: float = Field(default=30.0, ge=1.0, le=600.0)
     engine_max_concurrency: int = Field(default=8, ge=1, le=64)  # actions at once (one pool conn each)
     relay_batch: int = Field(default=500, ge=1, le=5000)  # outbox rows per relay transaction (TDD §5.4)
-    relay_idle_ms: int = Field(default=50, ge=1, le=5000)  # relay poll interval when the outbox is empty
+    # relay poll interval when the outbox is empty. B31a: at most 500, so contract 0.13.38's "within about a
+    # second" (a drop change ends the API's shared drop copies) holds whatever an operator sets
+    relay_idle_ms: int = Field(default=50, ge=1, le=500)
     relay_redis_timeout_ms: int = Field(default=1000, ge=10, le=30_000)
     # B07 two-admin approvals (ADR-013): a pause / resume / cancel request waits this long for a second admin
     admin_approval_ttl_s: int = Field(default=900, ge=60, le=24 * 3600)

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from app.modules.live.clock_sync import DbClock, run_clock_sync
 from app.modules.live.connection import serve
-from app.modules.live.feed import Feed, FeedHandler, RedisFeed
+from app.modules.live.feed import Feed, FeedDownError, FeedHandler, RedisFeed
 from app.modules.live.health import SocketPathProbe, run_loop_watch
 from app.modules.live.hub import Hub
 from app.modules.live.messages import MAX_MESSAGE_BYTES
@@ -20,6 +20,7 @@ __all__ = [
     "DbClock",
     "DbLiveSource",
     "Feed",
+    "FeedDownError",  # B31a: the API's pre-start `subscribe` (`api.want_drops`)
     "FeedHandler",
     "Hub",
     "LiveSource",

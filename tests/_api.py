@@ -40,6 +40,7 @@ from app.core.schedule import PHASE_KINDS
 from app.entrypoints.api import AppResources, create_app
 from app.modules.auth.interface import JwtKeys, load_jwt_keys
 from app.modules.flags.interface import clear_cache as clear_flag_cache
+from app.modules.live.interface import Feed
 from app.modules.wallet.interface import LedgerType, RefType, credit
 from app.shared.config import Settings
 from app.shared.db import db_now_ms, tx
@@ -353,10 +354,13 @@ async def start_api(
     client: tuple[str, int] = ("127.0.0.1", 123),
     flush_redis: bool = True,
     app_hook: Callable[[FastAPI], None] | None = None,
+    drop_feed: Feed | None = None,
     **overrides: Any,
 ) -> tuple[ApiRig, Any]:
     """`app_hook` sees the app before its first request builds the middleware (B31: the shared-read cache's
-    clock, `tests/integration/test_b31_shared_reads.py`)."""
+    clock, `tests/integration/test_b31_shared_reads.py`). `drop_feed`: the shared-read cache's `drops`
+    subscription (B31a, `tests/integration/test_b31a_drop_changes.py`); none by default, so a copy lasts its
+    N."""
     settings = api_settings(keys, urls, **overrides)
     rig = mock_telebirr(keys)
     jwt_keys = load_jwt_keys(keys.jwt_private, keys.jwt_public)
@@ -368,7 +372,9 @@ async def start_api(
             await redis.flushdb()
     clear_flag_cache()
     sms = FakeSms()
-    resources = AppResources(engine, rig.adapter, jwt_keys, admin_keys=admin_keys, redis=redis, sms=sms)
+    resources = AppResources(
+        engine, rig.adapter, jwt_keys, admin_keys=admin_keys, redis=redis, sms=sms, drop_feed=drop_feed
+    )
     app = create_app(settings, resources=resources)
     if app_hook is not None:
         app_hook(app)

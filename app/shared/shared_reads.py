@@ -29,6 +29,24 @@ the others wait on it); after that, or when a read ends with nothing to share, e
 never replays an answer past its N, and a late read never replaces a newer entry. A key whose last 200
 couldn't be kept goes straight to the route for N seconds, as without the cache; these marks have a budget of
 their own (an eighth of `max_bytes`). The key's query is the one the route reads (`normal_query`).
+
+B31a (contract 0.13.38, request 025): a drop change ends the drop reads' copies. The lists, by-code and a
+drop (`SharedRead.drop_state`) show a drop's status and start, which an admin (publish, postpone, cancel,
+pause, resume) or the engine (start, close) changes in another process. Each such change writes a row on the
+outbox's `drops` topic in its own transaction; the relay publishes it on the `drops` channel, and this
+process hears it through `DropChanges` (a `FeedHandler` the API wires to its own `RedisFeed`): every message
+there, and every confirmed (re)subscription, moves `DropChanges.seen` on. A drop-state read is stamped with
+`seen` when it starts (`_fetch`), on its flight and on the entry it stores; one with an older stamp is
+stale: never replayed (`_fresh`, `_usable`: a waiter never replays it either), never joined (`_join`: a
+request after the change leads a new read), never stored (`_fetch`: its waiters read for themselves), and
+replaced whatever its age (`_store`). So within the relay's lag of a change (its 50 ms poll and a Redis
+message) no read is answered from a copy made before it: a read that starts after the counter moved runs
+after the change committed (the relay read the committed row before publishing it; no read replica stands
+behind the API). Every drop-state copy goes on any drop's change (plan D2: the lists go anyway, a code names
+no id, an id has several spellings, and a drop has a handful of changes in its life). A result and
+`/winners` aren't drop-state reads: they keep their N. While the feed is down nothing changes: a copy lasts
+its N, as before (plan D4). Stale entries go at their next lookup or by the LRU, never by a scan. Bids and
+joins write no `drops` row, so they never end a copy.
 """
 
 from __future__ import annotations
@@ -45,6 +63,8 @@ from urllib.parse import parse_qsl, urlencode
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.shared.outbox import DROPS_TOPIC
+
 Header = tuple[bytes, bytes]
 
 
@@ -54,6 +74,7 @@ class SharedRead:
     pattern: re.Pattern[str]  # the route path, matched whole
     max_age_s: int  # N: `s-maxage`, and how long this process keeps the body
     params: frozenset[str] = frozenset()  # the query parameters the route reads: any other isn't cached here
+    drop_state: bool = False  # shows a drop's status and start: a drop change ends its copies (B31a)
 
     @property
     def cache_control(self) -> Header:
@@ -63,10 +84,10 @@ class SharedRead:
 # Plan D3. Order matters only where two patterns could match one path: by-code before a result
 # (`/v1/drops/by-code/result` is the by-code route, a 404).
 SHARED_READS: Final = (
-    SharedRead("`GET /drops`", re.compile(r"/v1/drops"), 5, frozenset({"status", "cursor"})),
-    SharedRead("`GET /drops/by-code/{code}`", re.compile(r"/v1/drops/by-code/[^/]+"), 5),
+    SharedRead("`GET /drops`", re.compile(r"/v1/drops"), 5, frozenset({"status", "cursor"}), drop_state=True),
+    SharedRead("`GET /drops/by-code/{code}`", re.compile(r"/v1/drops/by-code/[^/]+"), 5, drop_state=True),
     SharedRead("`GET /drops/{dropId}/result`", re.compile(r"/v1/drops/[^/]+/result"), 30),
-    SharedRead("`GET /drops/{dropId}`", re.compile(r"/v1/drops/[^/]+"), 5),
+    SharedRead("`GET /drops/{dropId}`", re.compile(r"/v1/drops/[^/]+"), 5, drop_state=True),
     SharedRead("`GET /winners`", re.compile(r"/v1/winners"), 10, frozenset({"cursor", "q"})),
 )
 # One alternation in the table's order: the first alternative that matches the whole path is the read
@@ -81,6 +102,32 @@ _OVERHEAD: Final = 768
 _PERSONAL: Final = (b'Mask":"', b'PhotoUrl":"', b'msisdn":"', b'phone":"')
 QUERY_MAX: Final = 512  # bytes of a normalised query: the routes' own parameters are far shorter (200 + 60)
 DEFAULT_LEAD_BOUND_S: Final = 5.0  # a pool wait (2 s), a connect (2 s) and a second for the reads
+
+
+class DropChanges:
+    """The drop changes this process has heard of (B31a, module docstring). A `FeedHandler` of `modules/live`
+    by its shape (`app.shared` can't import a module): the API's lifespan subscribes its feed to the `drops`
+    channel and starts it with this. Each message on `drops` is a drop's publish, postpone, start, pause,
+    resume, cancel or close (or an old row republished: harmless), and moves `seen` on; its payload isn't
+    read. So does every confirmed subscription, the first one included (`on_up`): what was published while
+    there was none is lost (pub/sub keeps nothing). `hearing` is whether a subscription stands now
+    (diagnostic: the cache never reads it; while none stands a copy lasts its N, plan D4). Callbacks run on
+    the feed's reader task and never block."""
+
+    def __init__(self) -> None:
+        self.seen = 0
+        self.hearing = False
+
+    def on_message(self, channel: str, data: bytes) -> None:
+        if channel == DROPS_TOPIC:  # the relay's channel for the topic (`outbox.relay.channel_for`)
+            self.seen += 1
+
+    def on_up(self) -> None:
+        self.hearing = True
+        self.seen += 1
+
+    def on_down(self) -> None:
+        self.hearing = False
 
 
 def shared_read(route_path: str) -> SharedRead | None:
@@ -115,12 +162,14 @@ class _Entry:
     stored_at: float  # the first request's start
     expires_at: float
     size: int
+    seen: int | None = None  # a drop-state read's `DropChanges.seen` at its start (B31a); None for the others
 
 
 @dataclass(frozen=True, slots=True)
 class _Flight:
     done: asyncio.Future[_Entry | None]
     started: float
+    seen: int | None = None  # as `_Entry.seen`
 
 
 Key = tuple[str, bytes]  # the route path and the normalised query (`normal_query`)
@@ -145,7 +194,8 @@ class SharedReadCache:
     """This process's cache of the shared reads' anonymous 200s (module docstring). `route_path` is the path
     the router matches (`api._route_path`: `root_path` taken off). `lead_bound_s`: the longest a request
     waits for another's read of its key (`wait`, `asyncio.wait_for` by default), never more than the read's N,
-    and the age past which a read still running no longer holds new requests."""
+    and the age past which a read still running no longer holds new requests. `changes`: the drop changes this
+    process hears (B31a; by default its own, which never moves: copies last their N)."""
 
     def __init__(
         self,
@@ -156,6 +206,7 @@ class SharedReadCache:
         now: Callable[[], float] = time.monotonic,
         lead_bound_s: float = DEFAULT_LEAD_BOUND_S,
         wait: Wait = asyncio.wait_for,
+        changes: DropChanges | None = None,
     ) -> None:
         if max_bytes <= 0:
             raise ValueError("max_bytes must be positive (0 turns the cache off: don't add the middleware)")
@@ -167,6 +218,7 @@ class SharedReadCache:
         self._route_path = route_path
         self._now = now
         self._wait = wait
+        self._changes = changes if changes is not None else DropChanges()
         self._entries: OrderedDict[Key, _Entry] = OrderedDict()
         self._bytes = 0
         self._in_flight: dict[Key, _Flight] = {}
@@ -200,19 +252,22 @@ class SharedReadCache:
         elif self._is_unshared(key):  # its answers aren't shared lately: no one waits on anyone
             await self.app(scope, receive, send)
         else:
-            await self._join(key, read.max_age_s, scope, receive, send)
+            await self._join(key, read, scope, receive, send)
 
-    async def _join(self, key: Key, max_age_s: int, scope: Scope, receive: Receive, send: Send) -> None:
+    async def _join(self, key: Key, read: SharedRead, scope: Scope, receive: Receive, send: Send) -> None:
         """Waits for the read of this key already running, or leads one. A wait lasts at most `bound` from
         that read's start (never more than N, so no replay is older than N: the re-read's MINOR 3). A read
         older than `bound` no longer holds anyone: the next request leads. Waiters whose wait ran out
-        re-gather once: the first takes over and leads, the others wait on it, so a stuck read costs one read
-        more, not one per waiter (the re-read's MINOR 1). After that, or when a read ends with nothing to
-        share, each reads for itself."""
-        bound = min(self.lead_bound_s, max_age_s)
+        re-gather once: the first takes over and leads, the others wait on it, so a stuck read costs one
+        read more, not one per waiter (the re-read's MINOR 1). After that, or when a read ends with
+        nothing to share, each reads for itself. A read from before a drop change holds no one (B31a): the
+        next request leads; its waiters, released empty, re-gather as after a stall (the first leads anew,
+        the others wait on it), so a change heard during a burst costs one read more, not one per waiter
+        (concurrency review NIT 2)."""
+        bound = min(self.lead_bound_s, read.max_age_s)
         flight = self._in_flight.get(key)
-        if flight is None or self._now() - flight.started >= bound:
-            await self._lead(key, max_age_s, scope, receive, send)
+        if flight is None or self._now() - flight.started >= bound or not self._current(flight.seen):
+            await self._lead(key, read, scope, receive, send)
             return
         for second in (False, True):
             finished, entry = await self._wait_for(flight, flight.started + bound - self._now())
@@ -220,14 +275,16 @@ class SharedReadCache:
             if entry is not None:
                 await self._replay(entry, send)
                 return
-            if finished or second:
+            stale = finished and not self._current(flight.seen)  # B31a: ended empty, from before a change
+            if second or (finished and not stale):
                 break
             current = self._in_flight.get(key)
-            if current is None or current is flight:  # the first whose wait ran out: it takes over
-                await self._lead(key, max_age_s, scope, receive, send)
+            if current is None or current is flight or not self._current(current.seen):
+                # the first whose wait ran out, or the first waiter of a read from before a change, leads anew
+                await self._lead(key, read, scope, receive, send)
                 return
             flight = current  # another took over: wait on that one, once
-        await self._fetch(key, max_age_s, scope, receive, send)
+        await self._fetch(key, read, scope, receive, send)
 
     def _shared(self, scope: Scope) -> tuple[Key, SharedRead] | None:
         if scope["type"] != "http" or scope.get("method") != "GET":
@@ -239,15 +296,25 @@ class SharedReadCache:
         query = normal_query(bytes(scope.get("query_string", b"")), read.params)
         return None if query is None else ((route, query), read)
 
+    def _current(self, seen: int | None) -> bool:
+        """Not from before the last drop change this process heard of (B31a): a read that isn't a drop-state
+        read always is."""
+        return seen is None or seen == self._changes.seen
+
+    def _seen(self, read: SharedRead) -> int | None:
+        return self._changes.seen if read.drop_state else None
+
     def _usable(self, entry: _Entry | None) -> _Entry | None:
-        """An entry a waiter was handed, if it is still within its N."""
-        return entry if entry is not None and self._now() < entry.expires_at else None
+        """An entry a waiter was handed, if it is still within its N and not from before a drop change."""
+        if entry is None or self._now() >= entry.expires_at or not self._current(entry.seen):
+            return None
+        return entry
 
     def _fresh(self, key: Key) -> _Entry | None:
         entry = self._entries.get(key)
         if entry is None:
             return None
-        if self._now() >= entry.expires_at:
+        if self._now() >= entry.expires_at or not self._current(entry.seen):
             self._drop(key)
             return None
         self._entries.move_to_end(key)
@@ -285,11 +352,11 @@ class SharedReadCache:
         except TimeoutError:
             return False, None
 
-    async def _lead(self, key: Key, max_age_s: int, scope: Scope, receive: Receive, send: Send) -> None:
-        flight = _Flight(asyncio.get_running_loop().create_future(), self._now())
+    async def _lead(self, key: Key, read: SharedRead, scope: Scope, receive: Receive, send: Send) -> None:
+        flight = _Flight(asyncio.get_running_loop().create_future(), self._now(), self._seen(read))
         self._in_flight[key] = flight  # a stuck one it replaces finishes on its own; its waiters moved on
         try:
-            await self._fetch(key, max_age_s, scope, receive, send, flight=flight)
+            await self._fetch(key, read, scope, receive, send, flight=flight)
         finally:  # also when the route raises or this request is cancelled: the waiters go on
             self._land(key, flight, None)
 
@@ -304,7 +371,7 @@ class SharedReadCache:
     async def _fetch(
         self,
         key: Key,
-        max_age_s: int,
+        read: SharedRead,
         scope: Scope,
         receive: Receive,
         send: Send,
@@ -314,8 +381,13 @@ class SharedReadCache:
         """Runs the route. A 200 without a `Cache-Control` of its own is held back until it is whole, stored
         if it is small enough and shows nothing personal, and the waiters released (`flight`) before it goes
         on to this request's own client: they never wait on that client's connection (security review MINOR 1,
-        concurrency MINOR 2). Anything else passes straight on."""
+        concurrency MINOR 2). Anything else passes straight on. A drop-state read is stamped at its start
+        (B31a): heard a drop change before it was whole, it isn't stored and its waiters get nothing (each
+        reads for itself), though its own client still gets it (a read that raced the change, as without the
+        cache)."""
+        max_age_s = read.max_age_s
         started = self._now()
+        seen = flight.seen if flight is not None else self._seen(read)
         held: list[Message] = []
         chunks: list[bytes] = []
         size = _OVERHEAD + len(key[0]) + len(key[1])
@@ -353,11 +425,13 @@ class SharedReadCache:
                 whole = b"".join(chunks)
                 if personal(whole):
                     self._mark_unshared(key, max_age_s)
-                else:
-                    entry = _Entry(tuple(held[0]["headers"]), whole, started, started + max_age_s, size)
+                elif self._current(seen):
+                    entry = _Entry(tuple(held[0]["headers"]), whole, started, started + max_age_s, size, seen)
                     self._store(key, entry)
                     if flight is not None:
                         self._land(key, flight, entry)
+                elif flight is not None:  # a drop changed meanwhile: the waiters go now, without this answer
+                    self._land(key, flight, None)
                 await flush()
                 return
             await send(message)
@@ -368,9 +442,15 @@ class SharedReadCache:
 
     def _store(self, key: Key, entry: _Entry) -> None:
         """Keeps `entry` unless it is already past its N (a read that ran long) or the entry held is as new or
-        newer (a stuck read finishing after the one that took over: the re-read's MINOR 2)."""
+        newer (a stuck read finishing after the one that took over: the re-read's MINOR 2). A held entry
+        from before a drop change is replaced whatever its age (B31a). Defensive: through `__call__` a stale
+        entry is always dropped by the `_fresh` that precedes a read, and only a current read stores
+        (concurrency review MINOR 1); `test_store_replaces_a_stale_entry_whatever_its_age` calls it
+        directly."""
         held = self._entries.get(key)
-        if self._now() >= entry.expires_at or (held is not None and held.stored_at >= entry.stored_at):
+        if self._now() >= entry.expires_at:
+            return
+        if held is not None and self._current(held.seen) and held.stored_at >= entry.stored_at:
             return
         self._drop(key)
         self._entries[key] = entry

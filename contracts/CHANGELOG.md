@@ -1,5 +1,37 @@
 # Contract changelog
 
+## 0.13.38 — 2026-12-04
+Patch bump (after B16g's 0.13.37). B31a (4 Dec 2026; drop-frontend's request 025, after F64's real-backend smoke: a
+Detail opened a few seconds after a postpone got the shared copy made before it and kept the old start for its
+10-minute life): **an admin's or the engine's change to a drop ends the server's own shared copies of the drop
+reads.** Not breaking: the same answers, only fresher. No operation, field, status, `ErrorCode`, WS event, migration
+or golden change; descriptions only.
+- **The `Cache-Control` rule's shared-reads paragraph (new sentences):** a publish, postpone, cancel, pause, resume,
+  start or close of a drop ends the server's shared copies of `GET /drops/{dropId}`, `GET /drops/by-code/{code}` and
+  every `GET /drops` page **within about a second** (not "at once", as request 025 asked: the server hears the change
+  through its outbox relay, a poll every 50 ms and a Redis message), so no read after that is answered from a copy
+  made before the change. **While the server can't hear these changes** (its event channel down or behind) a copy
+  may still be up to N seconds old, as before. A cache outside the server may serve one for up to N seconds. Counts,
+  a LIVE drop's `deadlineAt`, a `joinOpen` that turns with time (at `registrationOpensAt`, at `deadlineAt`), a
+  prize's end (AWARDED → FULFILLED or FORFEITED) and a winner's handle aren't such changes: still up to N seconds
+  old. `GET /drops/{dropId}/result` and `GET /winners` keep their N (30 and 10). The earlier list of what may be up
+  to N seconds old no longer names "`startAt` after a postpone", and the server keeps an answer "for up to N
+  seconds".
+- **`GET /drops`, `GET /drops/by-code/{code}`, `GET /drops/{dropId}`:** "may be up to 5 s old" now adds "about a
+  second after an admin's or the engine's change to the drop"; the detail's list names what stays up to 5 s old
+  (counts, a LIVE drop's `deadlineAt`, a `joinOpen` that turns with time, a prize's end, the winner's handle) apart
+  from `status`, `startAt` and `postponedFromStartAt`, which follow a change within about a second.
+- **Frontend (mini-app):** nothing to build. Keep applying a socket event's own fields (the WS schema's rule). The
+  server sends the end of the copies just before the drop's socket event (`postponed`, `cancelled`, `paused`,
+  `resumed`, `started`, `closed`), so a re-read on the event is fresh in the common case (not strictly: a Redis
+  failure between the two is retried a second later). **The bound is
+  "usually about a second, up to 5 s"**: while the server can't hear changes, a Detail opened in that window can
+  still get a copy up to 5 s old and keep it for the app's 10 minutes: your call whether a SCHEDULED drop's answer
+  should live that long. **Staging:** the about-a-second rule holds only once both the API (the subscription) and the
+  worker process (the admin surface and the engine, which write the new events) run this version; until then keep
+  F64's smoke reading past the shared age (6 s). Not covered, yours to ask: a prize's end and a winner's handle on
+  the drop reads. Request 025 → `in-contract` on the merge.
+
 ## 0.13.37 — 2026-12-03
 Patch bump (after B26c's 0.13.36). B16g (3 Dec 2026; drop-frontend's ask after F63, "stay signed in"; the owner's
 yes through drop-frontend's PM, then directly in /pm's session, "Start both"): **a lost refresh answer gets one

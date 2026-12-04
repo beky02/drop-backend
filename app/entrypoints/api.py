@@ -22,11 +22,18 @@ outside the guards, so every problem answer is readable cross-origin.
 B16a: the API's version is the contract's `info.version`, read from `contracts/openapi.yaml` (the image ships
 it) at the first `create_app`, so a contract bump never edits this file. B19a: the reader lives in
 `app/shared/contract_version.py`, off the perf paths (BACKLOG §4, B16a concurrency-clock NIT).
+
+B31a (contract 0.13.38): a public process with the shared-read cache on also holds a Redis subscription to
+the outbox relay's `drops` channel (`AppResources.drop_feed`, the gateway's `RedisFeed`), so an admin's or the
+engine's change to a drop ends the cache's drop copies within the relay's lag (`shared_reads.DropChanges`).
+The lifespan asks it for `drops` before its start and stops it at shutdown; startup never waits for Redis
+(while the feed is down a copy lasts its N).
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
@@ -56,7 +63,7 @@ from app.modules.claims.router import router as claims_router
 from app.modules.client_config.interface import router as client_config_router
 from app.modules.drops.router import router as drops_router
 from app.modules.limits.router import router as limits_router
-from app.modules.live.interface import DbClock, run_clock_sync
+from app.modules.live.interface import DbClock, Feed, FeedDownError, RedisFeed, run_clock_sync
 from app.modules.live.router import router as live_router
 from app.modules.public_log.router import router as public_log_router
 from app.modules.registrations.router import router as registrations_router
@@ -78,10 +85,12 @@ from app.shared.logging import (
     quiet_websocket_request_lines,
 )
 from app.shared.observability import init_sentry, init_tracing
+from app.shared.outbox import DROPS_TOPIC
 from app.shared.ports import SmsPort, TelebirrPort
 from app.shared.ratelimit import InFlightCap, QueuedCap, RateLimiter, limits_from_settings
 from app.shared.shared_reads import (
     SHARED_VARY,
+    DropChanges,
     SharedReadCache,
     has_authorization,
     sets_cache_control,
@@ -300,6 +309,7 @@ class AppResources:
     redis: Redis | None = None  # the rate limiter's store (B06) and the WS tickets (B08)
     sample_clock: bool = False  # B18: sample the DB clock for X-Server-Time (True when built here)
     sms: SmsPort | None = None  # B16: the login codes' SMS (None → the phone login's request answers 500)
+    drop_feed: Feed | None = None  # B31a: the `drops` channel of the shared-read cache (None → copies last N)
 
 
 def load_admin_keys(settings: Settings, jwt_keys: JwtKeys) -> JwtKeys | None:
@@ -344,6 +354,7 @@ async def build_resources(settings: Settings) -> AppResources:
         redis=build_redis(settings),
         sample_clock=True,
         sms=build_sms(settings),
+        drop_feed=build_drop_feed(settings),
     )
 
 
@@ -380,6 +391,23 @@ def build_redis(settings: Settings) -> Redis:
     timeout = max(settings.redis_op_timeout_ms, settings.live_redis_timeout_ms) / 1000
     client: Redis = Redis.from_url(settings.redis_url, socket_timeout=timeout, socket_connect_timeout=timeout)
     return client
+
+
+def build_drop_feed(settings: Settings) -> Feed | None:
+    """B31a (plan D7): the subscription a public process's shared-read cache hears drop changes on, with the
+    gateway's defaults (its own connection; pings find a half-open link). None with the cache off, or on the
+    admin surface, whose cache never sees a public read (the surface guard stands outside it)."""
+    if not settings.public_read_cache_bytes or settings.api_surface == "admin":
+        return None
+    return RedisFeed(settings.redis_url)
+
+
+async def want_drops(feed: Feed) -> None:
+    """Asked before `feed.start`, so the feed subscribes `drops` on every connection it makes, the first one
+    included, and reports `on_up` only once Redis confirmed it (B31a). Down before its start, the feed records
+    the channel and raises `FeedDownError`: expected here."""
+    with contextlib.suppress(FeedDownError):
+        await feed.subscribe(DROPS_TOPIC)
 
 
 MODULE_ROUTERS: tuple[APIRouter, ...] = (
@@ -440,6 +468,7 @@ def create_app(
     configure_logging(settings.log_level, settings.log_json)
     quiet_websocket_request_lines()  # a refused WebSocket: uvicorn would log the client's IP and its query
     init_sentry(settings, "api")
+    changes = DropChanges()  # B31a: what the cache's feed heard (app.state.drop_changes)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -464,7 +493,11 @@ def create_app(
         )
         app.state.webhook_finished = FinishedMessages()  # B09d: replays of finished messages cost nothing
         stop, sampler = asyncio.Event(), None
+        feed = res.drop_feed if settings.public_read_cache_bytes else None
         try:
+            if feed is not None:  # B31a (plan D7): never waited for; down, a copy lasts its N
+                await want_drops(feed)
+                feed.start(changes)
             if res.sample_clock:  # B18: the X-Server-Time estimate (display only; nothing else reads it)
                 sampler = asyncio.create_task(
                     run_clock_sync(
@@ -488,6 +521,8 @@ def create_app(
         finally:
             stop.set()
             try:
+                if feed is not None:
+                    await feed.stop()
                 if sampler is not None:  # a sample may be waiting on the database: it holds nothing to keep
                     sampler.cancel()
                     await asyncio.wait({sampler})  # never raises its CancelledError; lets ours through
@@ -510,6 +545,7 @@ def create_app(
     )
     app.state.settings = settings
     app.state.limits = limits_from_settings(settings)
+    app.state.drop_changes = changes
     install_problem_handlers(app)
     if settings.public_read_cache_bytes:  # B31 (plan D8): inside the guards, CORS and the headers
         app.add_middleware(
@@ -517,6 +553,7 @@ def create_app(
             max_bytes=settings.public_read_cache_bytes,
             route_path=_route_path,
             lead_bound_s=clock_sample_bound_s(settings),  # the longest one read should take
+            changes=changes,  # B31a: a drop change ends the drop copies
         )
     app.add_middleware(RawPathGuard)
     app.add_middleware(SurfaceGuard, surface=settings.api_surface)  # B12 D6, before routing

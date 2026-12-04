@@ -21,7 +21,9 @@ step copes (below). `tick` runs all three in order, for tests and tools.
 2. **Drop events:** the `drops` topic read **from the outbox table** after `notification_cursor`, not from the
    Redis channel: `drop.closed` → RESULT_WON / RESULT_LOST / NO_WINNER; `drop.cancelled` (and `drop.postponed`,
    the old funding gate's, for events written before B25a) → refund notices ("ETB X is back in your balance":
-   the user's Σ `ENTRY_FEE_REFUND` + `DROP_CANCEL_REFUND` rows); `drop.published` → NEW_DROP alerts.
+   the user's Σ `ENTRY_FEE_REFUND` + `DROP_CANCEL_REFUND` rows); `drop.published` → NEW_DROP alerts. B31a's
+   `drop.started`, `drop.paused`, `drop.resumed` and `drop.rescheduled` (for the API's shared-read cache) queue
+   nothing: the cursor passes them.
    - One reader at a time: the cursor row `FOR UPDATE SKIP LOCKED`, held on its own connection for the step; a
      second tick skips the step instead of waiting.
    - One transaction per event; a NEW_DROP audience in one per 500 users, the marker in the last (a run that

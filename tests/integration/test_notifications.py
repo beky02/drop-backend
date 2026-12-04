@@ -554,6 +554,25 @@ async def test_a_failed_event_neither_blocks_the_others_nor_is_skipped(rig: ApiR
     assert cursor < bad  # it stays before the failed event, which the next tick tries again
 
 
+async def test_the_cache_events_queue_nothing(rig: ApiRig) -> None:
+    """B31a: start, pause, resume and postpone write `drop.started`, `drop.paused`, `drop.resumed` and
+    `drop.rescheduled` on `drops` (for the API's shared copies). The worker passes them: nothing queued, even
+    with registrants and fans, and the cursor moves past them (never `drop.postponed`'s refund notice)."""
+    await _fans(rig)
+    async with tx(rig.engine) as conn:
+        drop, _ = await insert_drop(conn, await insert_product(conn), start_in=timedelta(days=3))
+    await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 2, prefix="Reg")
+    async with tx(rig.engine) as conn:
+        for kind in ("drop.rescheduled", "drop.started", "drop.paused", "drop.resumed"):
+            await enqueue(conn, DROPS_TOPIC, {"type": kind, "dropId": str(drop)})
+    assert await _events(rig, lag_s=0) == 0
+    assert await notification_rows(rig.engine, drop_id=drop) == []
+    async with rig.engine.connect() as conn:
+        cursor = (await conn.execute(text("SELECT outbox_id FROM notification_cursor"))).scalar_one()
+        last = (await conn.execute(text("SELECT max(id) FROM outbox WHERE topic = 'drops'"))).scalar_one()
+    assert cursor == last
+
+
 async def test_a_break_taken_after_the_alert_stops_it(rig: ApiRig, clean_db: DbUrls) -> None:
     """A deferred alert (23:30 → 07:00) isn't sent to someone who took a break meanwhile."""
     drop, due = await _one_pending(rig)

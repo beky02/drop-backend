@@ -194,13 +194,26 @@ async def _refund_entry(
     return 1, int(reg.entry_fee_santim)
 
 
+async def _drop_changed(conn: AsyncConnection, kind: str, drop_id: uuid.UUID) -> None:
+    """B31a: a change the API's shared drop copies must not outlive, on the `drops` topic (ids only, rule
+    11), in the change's own transaction, after its drop row's write (the drop lock is held) and
+    **before** its `drop.<id>` event, so the relay (id order) publishes the end of the copies first and a
+    client that re-reads on the socket event finds them gone (B31a concurrency NIT 3, contract NIT 8; with
+    two relays for a moment the order isn't strict). Publish, cancel and close already had theirs
+    (`drop.published`, `drop.cancelled`, `drop.closed`, now written first too); start, pause, resume and
+    postpone write `drop.started`, `drop.paused`, `drop.resumed` and `drop.rescheduled`. The notifications
+    worker passes these four (`notifications.service._handle`)."""
+    await enqueue(conn, DROPS_TOPIC, {"type": kind, "dropId": str(drop_id)})
+
+
 # ------------------------------------------------------------------ start
 async def start_drop(
     conn: AsyncConnection, drop_id: uuid.UUID, *, engine_id: uuid.UUID | None = None
 ) -> Outcome:
     """SCHEDULED → LIVE at `start_at` (TDD §5.3): `started_at = now`, the first deadline, the genesis hash,
-    outbox `started`. Whatever its registrations (B25a: no funding gate, O6); a start missed while no engine
-    ran happens late (plan D17: late is late). It touches no registration, wallet or ledger row."""
+    outbox `drop.started` (B31a) then `started`. Whatever its registrations (B25a: no funding gate,
+    O6); a start missed while no engine ran happens late (plan D17: late is late). It touches no registration,
+    wallet or ledger row."""
     drop = await lock_for_lifecycle(conn, drop_id)
     if drop is None or drop.status != "SCHEDULED":
         return Outcome("start", drop_id, "NOTHING", "not SCHEDULED")
@@ -210,6 +223,7 @@ async def start_drop(
     started = to_ms(now)
     deadline = from_ms(start_deadline(started, drop.phases))
     await mark_live(conn, drop.id, now, deadline, _genesis(drop))
+    await _drop_changed(conn, "drop.started", drop.id)
     await enqueue(
         conn,
         drop_topic(drop.id),
@@ -242,7 +256,7 @@ async def close_in(
         SELECT … FOR UPDATE; IF status = 'LIVE' AND clock_timestamp() >= deadline_at THEN
           closed_at = deadline_at; no bids → NO_WINNER, else the bid with seq = last_seq wins
           (award, AWARDED);
-          outbox `closed` (+ `drop.closed` for workers); audit
+          outbox `drop.closed` (workers, the API's shared copies) then `closed`; audit
         ELSE a bid moved the deadline (re-arm there), or there is nothing to close
 
     CLOSED is never stored (plan D7): the drop goes straight to AWARDED or NO_WINNER."""
@@ -264,6 +278,11 @@ async def close_in(
     closed_at = await mark_closed(conn, drop.id, status, now)
     if winner is not None:
         await create_award(conn, drop.id, winner.user_id, winner.id, closed_at)
+    await enqueue(  # first: the API's shared copies end before the socket hears `closed` (`_drop_changed`)
+        conn,
+        DROPS_TOPIC,
+        {"type": "drop.closed", "dropId": str(drop.id), "status": status, "closedAt": iso_ms(closed_at)},
+    )
     await enqueue(
         conn,
         drop_topic(drop.id),
@@ -276,11 +295,6 @@ async def close_in(
             "totalBids": drop.last_seq,
             "finalHash": final_hash.hex(),
         },
-    )
-    await enqueue(
-        conn,
-        DROPS_TOPIC,
-        {"type": "drop.closed", "dropId": str(drop.id), "status": status, "closedAt": iso_ms(closed_at)},
     )
     await _engine_audit(
         conn,
@@ -546,6 +560,7 @@ async def _pause(
         "pausedAt": iso_ms(at),
         "remainingMs": left,
     }
+    await _drop_changed(conn, "drop.paused", drop.id)
     await enqueue(conn, drop_topic(drop.id), payload)
     data = {"pausedAt": iso_ms(at), "leftMs": left, "lastSeq": drop.last_seq}
     return CommandResult("PAUSED", "drop.paused", data)
@@ -586,6 +601,7 @@ async def _resume(
     phase = current_phase_index(started, total, at_ms, drop.phases)  # re-announce a moved boundary
     at = from_ms(at_ms)
     await mark_resumed(conn, drop.id, paused_total_ms=total, deadline=deadline, phase_soon_index=phase, at=at)
+    await _drop_changed(conn, "drop.resumed", drop.id)
     await enqueue(
         conn,
         drop_topic(drop.id),
@@ -625,8 +641,8 @@ async def _cancel(
         "seq": drop.last_seq,
         "reason": ctx.reason,
     }
+    await _drop_changed(conn, "drop.cancelled", drop.id)
     await enqueue(conn, drop_topic(drop.id), payload)
-    await enqueue(conn, DROPS_TOPIC, {"type": "drop.cancelled", "dropId": str(drop.id)})
     data = {
         "fromStatus": drop.status,
         "registrations": refunds.registrations,
@@ -662,9 +678,10 @@ async def postpone(
     start (422: later than the current one, admin create's schedule rules); a refusal rolls the caller's
     transaction back and leaves the request PENDING. Then the drop stays SCHEDULED at `start_at`, its first
     start kept, and outbox `postponed` with the new start. **No money moves**: no ledger row, no registration
-    or wallet touched (entries carry over, O6). No event on the `drops` topic: the worker reads
-    `drop.postponed` as the old funding gate's refund notice (events from before B25a); the caller
-    writes the registrants' notices in this transaction (`notifications.postpone_notices`). The engine needs
+    or wallet touched (entries carry over, O6). On the `drops` topic it is `drop.rescheduled` (B31a: the API's
+    shared copies end), never `drop.postponed`: the worker reads that as the old funding gate's refund notice
+    (events from before B25a) and passes this one; the caller writes the registrants' notices in this
+    transaction (`notifications.postpone_notices`). The engine needs
     nothing: a timer armed for the old start finds it not due under this row's lock and re-arms at the new
     one, and the genesis is computed at the start from the stored start (`_genesis`)."""
     problem = postpone_problem(drop.status, drop.start_at, now)
@@ -679,6 +696,7 @@ async def postpone(
         "startAt": iso_ms(start_at),
         "postponedFromStartAt": iso_ms(first),
     }
+    await _drop_changed(conn, "drop.rescheduled", drop.id)
     await enqueue(conn, drop_topic(drop.id), payload)
     data = {
         "previousStartAt": iso_ms(drop.start_at),
