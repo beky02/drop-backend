@@ -261,7 +261,7 @@ async def _approve_postpone(
                 detail,
                 errors=[{"loc": ["body", "startAt"], "msg": detail, "type": "approval.start_at"}],
             )
-        # re-checked first (409 / 422, with the request's lead, B25e), then applied
+        # re-checked first (409 / 422; B25e: the server's start lead, as at the request), then applied
         result = await postpone(conn, drop, now, requested, lead_ms=settings_of(request).min_start_lead_ms)
         await mark_approved(conn, approval, approver=admin.admin_id, note=body.reason, now=now)
         ctx = CommandContext(approval.id, approval.requested_by, admin.admin_id, approval.reason, body.reason)

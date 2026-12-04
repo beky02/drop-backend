@@ -830,17 +830,22 @@ def test_no_b25a_mark_left(contract_full: Doc, ws_schema_full: Doc) -> None:
     publish = " ".join(
         _find(contract_full, _op("/admin/drops/{dropId}/{action}", "post"))["description"].split()
     )
-    assert "at least the server's start lead away (15 minutes in production" in publish
+    assert (
+        "at least the server's start lead away (15 minutes by default and never less in production" in publish
+    )
     assert "30 minutes away" not in publish and "down to 1 minute" in publish
     create = " ".join(_find(contract_full, (*S, "AdminDropCreate"))["description"].split())
-    assert "at least the server's start lead in the future (15 minutes in production" in create
+    assert "at least the server's start lead in the future (15 minutes by default and never less in" in create
     assert "down to 1 minute" in create and "registrationOpensAt before startAt" in create
     assert "`guardrail.registration_after_funding_gate` is no longer produced" in create
     postpone = " ".join(
         _find(contract_full, _op("/admin/drops/{dropId}/postpone", "post"))["description"].split()
     )
-    assert "less than the server's start lead away: 15 minutes in production" in postpone
-    assert "with the same lead" in postpone and "until B25a" not in postpone
+    assert (
+        "less than the server's start lead away: 15 minutes by default and never less in production"
+        in postpone
+    )
+    assert "with the server's start lead (the same setting" in postpone and "until B25a" not in postpone
     assert "until B25a" not in json.dumps(contract_full)
     entry = _entry("0.13.34")
     assert "Only a cancel refunds" in entry and "Marks removed** (B25a)" in entry
@@ -853,17 +858,20 @@ def test_b25e_the_start_lead_is_the_servers(contract_full: Doc, ws_schema_full: 
     start_at = _find(contract_full, _op("/admin/drops/{dropId}/postpone", "post"))["requestBody"]["content"][
         "application/json"
     ]["schema"]["properties"]["startAt"]["description"]
-    assert "the server's start lead away (15 minutes in production" in " ".join(start_at.split())
+    assert "the server's start lead away (15 minutes by default and never less in production" in " ".join(
+        start_at.split()
+    )
     create = " ".join(_find(contract_full, (*S, "AdminDropCreate"))["description"].split())
-    assert "gets no 15-minute reminder and no DROP_STARTING" in create
+    assert "one published less than 10 minutes ahead reminds nobody" in create
+    assert "at least 15 minutes" not in json.dumps(
+        contract_full
+    )  # no flat lead left (contract-keeper NIT 12)
     info = " ".join(contract_full["info"]["description"].split())
     assert "In production, the ingress in front of the API answers some requests itself" in info
     assert "This whole paragraph is production's (0.13.40): staging has no such ingress" in info
     ws = " ".join(ws_schema_full["description"].split())
-    assert (
-        "the server's answer to a sub (its snapshot, or its lobby) is ordered against that drop's messages"
-        in ws
-    )
+    assert "nothing newer than a sub's answer (its snapshot, or its lobby) comes before it" in ws
+    assert "A lifecycle message or registered count the answer already reflects may still follow it" in ws
     entry = _entry("0.13.40")
     assert "B25e" in entry and "descriptions only" in entry and "0.13.41" in entry
 

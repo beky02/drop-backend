@@ -381,9 +381,11 @@ mini-app's API answers `404` to every `/v1/admin/*` path; the admin service answ
    **Variables**) and `{{registrationOpensAt}}` (now) at each send; for another start, type the time in the body
    instead of `{{startAt}}`. Re-import the collection after B25e (or edit the create's pre-request script). A
    start the server finds too soon answers `422` `guardrail.start_too_soon`, and its `detail` names the lead
-   ("at least 1 minute away"). **A drop that starts less than 10 minutes after you publish it gets no
-   15-minute reminder SMS and no "starting soon" inbox row** (their window, 15 to 10 minutes before the start,
-   has closed): to test those, set `startInMinutes` to 16 or more. `201` is a
+   ("at least 1 minute away"). **A short drop sends no 15-minute reminder SMS and no "starting soon" inbox
+   row to anyone who joins after you publish it:** both go once, as their window opens 15 minutes before the
+   start, to who has joined by then (a drop published less than 10 minutes ahead gets none at all). To test them,
+   set `startInMinutes` to 20 or more, publish at once, and have the testers join before the last 15 minutes.
+   `201` is a
    DRAFT; the test script saves `dropId`. It starts at its time however many joined (no funding gate since B25a).
    Since B26c (contract 0.13.36) every phase in the body has its `kind` and the body has no `maxDurationS` or
    `minRegistrations` (both refused, 422): **re-import the collection after that deploy**, a saved old request

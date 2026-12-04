@@ -44,8 +44,9 @@ publishes (publish checks only that it has an image; B29 security NIT 8).
   `type` `guardrail.<rule>`. Times are floored to the millisecond (0003 CHECKs). The drop is inserted as DRAFT,
   each phase stored with its `kind`; B26c (B25c folded): `max_duration_s` takes the column's default (unused
   since B26a) and `min_registrations` is 0 (decides nothing since B25a): admin create takes neither.
-- `lock_for_publish` (`FOR UPDATE`), then `publish(conn, drop, now)`: DRAFT → SCHEDULED, only while `start_at` is
-  at least 15 minutes away (B25a) and the product has an image (else 409 `INVALID_STATE`). The guardrails run
+- `lock_for_publish` (`FOR UPDATE`), then `publish(conn, drop, now, *, lead_ms)`: DRAFT → SCHEDULED, only while
+  `start_at` is at least the start lead away (B25e: `MIN_START_LEAD_S`, 15 minutes by default and never less in
+  production; B25a) and the product has an image (else 409 `INVALID_STATE`). The guardrails run
   again (B26c: so a DRAFT made before B26c with 6–8 phases or a reset over an hour is refused), and the stored kinds
   (`core.schedule.validate_stored_kinds`: a DRAFT made before B26c has none and is named by count, as served;
   a partial set is refused). The outbox gets
