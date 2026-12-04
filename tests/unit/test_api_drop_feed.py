@@ -13,6 +13,7 @@ from typing import Any, cast
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app.entrypoints.api import AppResources, build_drop_feed, create_app, want_drops
 from app.modules.auth.interface import load_jwt_keys
@@ -119,3 +120,12 @@ async def test_want_drops_before_the_start_only_records_the_channel() -> None:
     feed = RedisFeed("redis://127.0.0.1:1/0")
     await want_drops(feed)
     assert not feed.up
+
+
+def test_the_relay_poll_keeps_the_contracts_second(telebirr_keys: KeySet) -> None:
+    """Contract 0.13.38's "within about a second" leans on the relay's idle poll (contract-keeper NIT 3):
+    50 ms by default, never above 500 ms."""
+    assert _settings(telebirr_keys).relay_idle_ms == 50
+    assert _settings(telebirr_keys, relay_idle_ms=500).relay_idle_ms == 500
+    with pytest.raises(ValidationError):
+        _settings(telebirr_keys, relay_idle_ms=501)

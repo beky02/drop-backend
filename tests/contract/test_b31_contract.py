@@ -97,17 +97,31 @@ def test_a_drop_change_ends_the_drop_copies(contract: dict[str, Any]) -> None:
     }
     assert {op for op, there in named.items() if there} == {r.operation for r in SHARED_READS if r.drop_state}
     assert "within about a second of the change" in sentence
-    assert "While the server can't hear these changes" in sentence and "up to N seconds old" in sentence
-    assert "a cache outside the server" in sentence
+    deaf = "can't hear these changes (its event channel down or behind) a copy may still be up to N seconds"
+    assert deaf in sentence
+    assert "a cache outside the server may serve one for up to N seconds" in sentence
+    # what no change ends (contract-keeper MINOR 2): live state, time, and the writes with no `drops` row
+    assert (
+        "Counts, a LIVE drop's `deadlineAt`, a `joinOpen` that turns with time (at `registrationOpensAt`, at "
+        "`deadlineAt`), a prize's end (AWARDED → FULFILLED or FORFEITED) and a winner's handle aren't such "
+        "changes"
+    ) in sentence
 
 
 @pytest.mark.parametrize("read", [r for r in SHARED_READS if r.drop_state], ids=lambda r: r.operation)
 def test_each_drop_read_says_a_change_ends_its_copy(contract: dict[str, Any], read: SharedRead) -> None:
     description = _flat(contract["paths"][PATHS[read.operation]]["get"]["description"])
     detail = "An admin's or the engine's change to the drop" in description
-    assert "except after an admin's or the engine's change to" in description or (
+    assert "about a second after an admin's or the engine's change to" in description or (
         detail and "within about a second" in description
     )
+
+
+@pytest.mark.parametrize("read", [r for r in SHARED_READS if not r.drop_state], ids=lambda r: r.operation)
+def test_a_result_and_the_winners_keep_their_n(contract: dict[str, Any], read: SharedRead) -> None:
+    """No drop change ends their copies (B31a), and their texts don't say one does."""
+    description = _flat(contract["paths"][PATHS[read.operation]]["get"]["description"])
+    assert "about a second" not in description and "engine's change" not in description
 
 
 @pytest.mark.parametrize("path", ["/winners", "/drops/{dropId}/result"])
