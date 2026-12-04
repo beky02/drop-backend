@@ -3,6 +3,15 @@
 **Status:** proposed 4 Dec 2026 by /pm. **The owner's direct ask, in /pm's session (4 Dec 2026):** "for testing i want to
 start a drop after 5 minutes. waiting 35 minutes or 1 hour is a lot?" Production keeps the 15-minute rule; this is
 for staging, dev and test only.
+Done: merged into main `01d1d37` (4 Dec 2026). The start lead is a setting, `MIN_START_LEAD_S`: 900 s (15 minutes)
+by default; production refuses less at start-up; dev, test and staging take 60 s or more. Admin create, publish, a
+postpone's request and its approval check it (`core.schedule`'s `validate_schedule` / `validate_postpone` take
+`lead_ms`; the drops service requires it), and the 422 / 409 texts name the lead in use. Staging: 60 s on
+`drop-staging-admin` only (render.yaml); Postman makes a drop 6 minutes out (`startInMinutes`), and
+`tools/staging_drops.py` does too (`--start-in 6`, at least 3). Contract 0.13.40 (patch, descriptions only), with
+BACKLOG §4's ingress paragraph (production's) and the socket's order after `sub` folded in. No migration (head 0024),
+golden, `ErrorCode`, flag, WS event or money path. `make gate` and `make perf AB=main` owed (BACKLOG §3); criterion
+4 closes on staging at the owner's first 5-minute drop (§3).
 **Depends on:** B25a (merged: the 15-minute lead, `MIN_START_LEAD_MS`, no funding gate).
 **Read first:** CLAUDE.md (rules 2, 7, 8; `app/core` is pure), `app/core/schedule.py` (`MIN_START_LEAD_MS`,
 `validate_schedule`, `validate_postpone`), `app/modules/drops/service.py` (create, publish, the postpone approval:
