@@ -12,6 +12,9 @@ The outbox relay (TDD §5.4, ADR-006, ADR-012). **Task:** B07 · **Status:** don
   Redis (or the DB) fails. One `relay_redis_unavailable` warning per outage, `relay_redis_back` after; no payload is
   ever logged.
 - Topics → channels (`channel_for`): `drop.<id>` → `drop:<id>`, `user.<id>` → `user:<id>`, `drops` → `drops`.
+  **B31a:** every public API process with the shared-read cache on subscribes `drops` (a `RedisFeed`) and ends its
+  drop copies on each message, so start, pause, resume and postpone now write one too (`drop.started`,
+  `drop.paused`, `drop.resumed`, `drop.rescheduled`) beside publish, cancel and close. A few per drop; bids never.
   The message is the stored payload (JSON) unchanged; the gateway (B08) adds `serverTime`.
 - `RedisPublisher` (`PUBLISH` with `RELAY_REDIS_TIMEOUT_MS`); `Publisher` is the protocol tests fake.
 - At least once: a crash between PUBLISH and COMMIT republishes those rows; with two relays (an engine handover)

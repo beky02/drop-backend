@@ -538,6 +538,8 @@ Because bids lock the same row and check `clock_timestamp() < deadline_at`, **a 
 
 A tiny loop: `SELECT … FROM outbox WHERE published_at IS NULL ORDER BY id LIMIT 500 FOR UPDATE SKIP LOCKED` → `PUBLISH` to Redis channel `drop:{id}` (and `user:{id}` for private events) → set `published_at`. Delivery is at-least-once, and clients dedupe on `seq`.
 
+*B31a:* the `drops` channel carries a drop's lifecycle (publish, postpone as `drop.rescheduled`, start, pause, resume, cancel, close; never a bid or a join). The notifications worker reads it from the table (B10); each public API process subscribes to it in Redis and ends its shared-read cache's drop copies on every message and on every confirmed (re)subscription, so an admin's or the engine's change reaches the anonymous drop reads within the relay's lag (about a second; up to their 5 s while the subscription is down). Contract 0.13.38.
+
 ### 5.5 Join transaction (v1.1, entry fee; B20a: join while live; B20b: the entry-fee tick)
 
 `POST /v1/drops/:id/registrations` with an `Idempotency-Key` header. **Joining is open until the end** (ADR-019,
