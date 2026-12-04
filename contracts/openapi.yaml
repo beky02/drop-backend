@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.38
+  version: 0.13.39
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -126,12 +126,13 @@ info:
     - The ingress in front of the API answers some requests itself, with a problem+json body and `Cache-Control:
       no-store` like the API's (but no `X-Request-ID`): 400 `VALIDATION` for a path holding an encoded `/`, `.`, `\`
       or NUL (`%2F`, `%2E`, `%5C`, `%00`, any case), `//`, a `.` or `..` segment, or a `#`; 404 `NOT_FOUND` for a path
-      it doesn't serve; 413 `VALIDATION` for a body over 16 KiB (8 KiB on the webhook, 64 KiB on the admin ingress);
-      403 `FORBIDDEN` for a webhook from an address that isn't telebirr's, or for any request to the admin ingress
-      from outside its allowlist; 429 `RATE_LIMITED` with `Retry-After` (see Rate limits), also for a `/live`
-      handshake over the sockets one client address may hold at once (reconnect as after any close). Nothing reached
-      the API, so nothing was changed. Its 502 and 504, and its 400 or 414 for a request line or header too long to
-      read, are nginx's own pages, with no problem body and no `Cache-Control`: treat a 502 or 504 as a lost answer.
+      it doesn't serve; 413 `VALIDATION` for a body over 16 KiB (8 KiB on the webhook, 64 KiB on the admin ingress in
+      production); 403 `FORBIDDEN` for a webhook from an address that isn't telebirr's, or for any request to the
+      admin ingress (production) from outside its allowlist; 429 `RATE_LIMITED` with `Retry-After` (see Rate limits),
+      also for a `/live` handshake over the sockets one client address may hold at once (reconnect as after any
+      close). Nothing reached the API, so nothing was changed. Its 502 and 504, and its 400 or 414 for a request line
+      or header too long to read, are nginx's own pages, with no problem body and no `Cache-Control`: treat a 502 or
+      504 as a lost answer.
     - Server time and CORS (0.13.1): every REST answer from the API carries `X-Server-Time`, the server's clock in
       epoch milliseconds, the same database-clock estimate as the live socket's `serverTime` (the offset for
       countdowns outside the live room: `serverTime − (sentAt + rtt/2)`, from the lowest-round-trip answers, as with
@@ -195,24 +196,27 @@ info:
       - The share page's 200s and 302s through the share host (`GET /share/{code}`: `public, max-age=60`,
         `Vary: User-Agent`). Their errors (a 404 included) are `no-store` too.
     - A problem's `detail` never holds a phone number, a code or a token, and no response echoes one back.
-    - Admin endpoints (`/admin/*`) use `adminBearer`: an ES256 JWT issued by the admin identity proxy (VPN or IP
-      allowlist + TOTP 2FA, enforced there), never by this API, and never valid as a user token or vice versa.
-      Header `typ: at+jwt`; audience `drop-admin`; a `role` claim of ADMIN, OPS, FINANCE, SUPPORT or COMPLIANCE;
-      at most 1 h between `iat` and `exp`. Missing, invalid or expired → 401 `UNAUTHENTICATED`; a role the route
-      doesn't allow → 403 `FORBIDDEN`. Admin Idempotency-Keys are scoped to the admin (`sub`). Roles: create and
-      publish = ADMIN, OPS; pause, resume and cancel = ADMIN, OPS, always two different admins (one requests, another
-      approves); postpone = ADMIN, OPS, also two different admins (B25, 0.13.32); list = ADMIN, OPS, FINANCE,
-      COMPLIANCE; SUPPORT has no drop routes. Users: revoking a user's sessions = SUPPORT, OPS; user
-      search and test credit = OPS, FINANCE (one admin, audited). Reports (B11): per drop and
-      the monthly drop rows = ADMIN, OPS, FINANCE, COMPLIANCE; the monthly compliance CSV = ADMIN, FINANCE,
-      COMPLIANCE. Support cases = SUPPORT, OPS. Products (B29): add = ADMIN, OPS;
-      list = ADMIN, OPS, FINANCE, COMPLIANCE. An admin path that arrives percent-encoded (`/v1/%61dmin/…`)
-      answers 404. In staging and production the admin endpoints are served only by the admin ingress, an
-      address of its own (one per environment, from ops) reached through the VPN or an IP allowlist. It serves
-      `/admin/*` and nothing else: any other path answers 404 `NOT_FOUND` there, so a console's other calls
-      (e.g. `/drops/*`, `/live/ticket`, `/live`) use the public address. To an address outside its allowlist it
-      answers 403 `FORBIDDEN` itself, without `detail` or `X-Request-ID` (a role the route doesn't allow is the
-      API's 403, with both). On the public address every `/admin/*` path answers 404 `NOT_FOUND`.
+    - Admin endpoints (`/admin/*`) use `adminBearer`: an ES256 JWT issued in production by the admin identity proxy
+      (VPN or IP allowlist + TOTP 2FA, enforced there) and in staging signed by the operators with a staging-only key
+      (no proxy, no 2FA; one key signs every admin id, so the two-admin approvals are a rehearsal there); never by
+      this API, and never valid as a user token or vice versa. Header `typ: at+jwt`; audience `drop-admin`; a `role`
+      claim of ADMIN, OPS, FINANCE, SUPPORT or COMPLIANCE; at most 1 h between `iat` and `exp`. Missing, invalid or
+      expired → 401 `UNAUTHENTICATED`; a role the route doesn't allow → 403 `FORBIDDEN`. Admin Idempotency-Keys are
+      scoped to the admin (`sub`). Roles: create and publish = ADMIN, OPS; pause, resume and cancel = ADMIN, OPS,
+      always two different admins (one requests, another approves); postpone = ADMIN, OPS, also two different admins
+      (B25, 0.13.32); list = ADMIN, OPS, FINANCE, COMPLIANCE; SUPPORT has no drop routes. Users: revoking a user's
+      sessions = SUPPORT, OPS; user search and test credit = OPS, FINANCE (one admin, audited). Reports (B11): per
+      drop and the monthly drop rows = ADMIN, OPS, FINANCE, COMPLIANCE; the monthly compliance CSV = ADMIN, FINANCE,
+      COMPLIANCE. Support cases = SUPPORT, OPS. Products (B29): add = ADMIN, OPS; list = ADMIN, OPS, FINANCE,
+      COMPLIANCE. An admin path that arrives percent-encoded (`/v1/%61dmin/…`) answers 404. In staging and production
+      the admin endpoints are served only at an admin address of their own (one per environment, from ops). It serves
+      `/admin/*` and nothing else: any other path under `/v1` answers 404 `NOT_FOUND` there, so a console's other
+      calls (e.g. `/drops/*`, `/live/ticket`, `/live`) use the public address. In production that address is the admin
+      ingress, reached through the VPN or an IP allowlist: to an address outside its allowlist it answers 403
+      `FORBIDDEN` itself, without `detail` or `X-Request-ID` (a role the route doesn't allow is the API's 403, with
+      both). In staging (B28a, 0.13.39) it is a public https address with no VPN, allowlist or ingress: the admin
+      token is the only check there, and no 403 comes from an allowlist. On the public address every `/admin/*` path
+      answers 404 `NOT_FOUND`.
 servers:
   - url: https://api.drop.et/v1
     description: public ingress (the mini-app); `/admin/*` answers 404 here (see the admin endpoints rule)
@@ -2504,7 +2508,7 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
 
-  # ---------------------------------------------------------------- admin (RBAC, 2FA, VPN)
+  # ---------------------------------------------------------------- admin (RBAC; production: 2FA, VPN)
   /admin/drops:
     post:
       tags: [admin]
@@ -3371,7 +3375,7 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: ES256 JWT from the admin identity proxy (audience drop-admin, role claim); see info.description.
+      description: ES256 JWT from the admin identity proxy (in staging, signed by the operators with a staging-only key; audience drop-admin, role claim); see info.description.
 
   parameters:
     UserId:

@@ -1,10 +1,11 @@
-"""B28: `render.yaml`, the Render staging Blueprint (plan criteria 1 and 2).
+"""B28: `render.yaml`, the Render staging Blueprint (plan criteria 1 and 2). B28a: the admin API's own web
+service (plan criteria 1 and 3).
 
 No Render here: the file is read as YAML, and each process's environment is built the way Render and
 `tools/render_launch.py` build it. What Render fills in gets a stand-in: a generated value (`generateValue`),
 the owner's entry (`sync: false`), the database's and Key Value's addresses (`fromDatabase`, `fromService`).
-Then `Settings` must accept it with `DROP_ENV=staging`, for the API, the gateway and the worker's three
-processes.
+Then `Settings` must accept it with `DROP_ENV=staging`, for the API, the admin service, the gateway and the
+worker's two processes.
 """
 
 from __future__ import annotations
@@ -17,15 +18,21 @@ from typing import Any
 
 import pytest
 import yaml
+from fastapi.testclient import TestClient
 
+from app.entrypoints.api import AppResources, create_app
+from app.modules.auth.interface import load_jwt_keys
 from app.shared.config import Settings
-from tools.render_launch import TRUSTED_PROXIES, compose_env, worker_children
+from app.shared.db import create_engine
+from tests._keys import KeySet, mock_telebirr
+from tools.render_launch import SURFACES, TRUSTED_PROXIES, compose_env, surface_env, worker_children
 from tools.staging_admin_token import MAX_TTL_S, STAGING_ISSUER
 from tools.staging_secrets import UPLOAD_FILES
 
 ROOT = Path(__file__).resolve().parents[2]
 BLUEPRINT = ROOT / "render.yaml"
 API, GATEWAY, WORKER = "drop-staging-api", "drop-staging-gateway", "drop-staging-worker"
+ADMIN = "drop-staging-admin"  # B28a
 KV, DB = "drop-staging-kv", "drop-staging-db"
 OWNER_ENTRIES = {
     "AFROMESSAGE_TOKEN": "owner-afromessage-token",
@@ -89,8 +96,10 @@ def render_env(bp: dict[str, Any], service: str) -> dict[str, str]:
 
 
 def process_envs(bp: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Each process's environment as the launcher hands it over (`api` and `admin` with their surface)."""
     envs = {
-        "api": compose_env(render_env(bp, API)),
+        "api": surface_env(compose_env(render_env(bp, API)), "api"),
+        "admin": surface_env(compose_env(render_env(bp, ADMIN)), "admin"),
         "gateway": compose_env(render_env(bp, GATEWAY), app_role=False),
     }
     envs.update({child.name: child.env for child in worker_children(compose_env(render_env(bp, WORKER)))})
@@ -111,6 +120,7 @@ def test_services_and_plans(blueprint: dict[str, Any]) -> None:
     assert kinds == {
         API: ("web", "free"),
         GATEWAY: ("web", "free"),
+        ADMIN: ("web", "free"),  # B28a: only the owner calls it
         WORKER: ("worker", "0.5c-512mb"),  # the one paid service (workers have no free plan)
         KV: ("keyvalue", "free"),
     }
@@ -131,19 +141,20 @@ def test_every_plan_line_names_its_paid_plan() -> None:
         for line in BLUEPRINT.read_text(encoding="utf-8").splitlines()
         if line.strip().startswith("plan:")
     ]
-    assert len(lines) == 5
+    assert len(lines) == 6
     for line in lines:
         assert "#" in line and "$" in line, line  # e.g. `plan: free # → 0.5c-512mb ($7/month) before a demo`
 
 
 def test_every_service_runs_the_launcher(blueprint: dict[str, Any]) -> None:
-    for name, kind in ((API, "api"), (GATEWAY, "gateway"), (WORKER, "worker")):
+    for name, kind in ((API, "api"), (ADMIN, "admin"), (GATEWAY, "gateway"), (WORKER, "worker")):
         svc = _services(blueprint)[name]
         assert svc["runtime"] == "docker"
         assert (svc["dockerfilePath"], svc["dockerContext"]) == ("./Dockerfile", ".")
         assert svc["dockerCommand"] == f"python -m tools.render_launch {kind}"
         assert svc["autoDeployTrigger"] == "off"  # deploys are the owner's, between drops (plan D3)
     assert _services(blueprint)[API]["healthCheckPath"] == "/healthz"
+    assert _services(blueprint)[ADMIN]["healthCheckPath"] == "/healthz"  # served on the admin surface too
     assert _services(blueprint)[GATEWAY]["healthCheckPath"] == "/livez"  # B30: restart only when stuck
 
 
@@ -162,20 +173,47 @@ def test_pre_deploy_only_on_the_paid_worker(blueprint: dict[str, Any]) -> None:
     assert _services(blueprint)[WORKER]["preDeployCommand"] == "python -m tools.render_launch predeploy"
 
 
-def test_no_public_admin_surface(blueprint: dict[str, Any]) -> None:
+def test_the_admin_surface_is_its_own_web_service(blueprint: dict[str, Any]) -> None:
+    """B28a (replaces B28's `test_no_public_admin_surface`; the owner's decision of 4 Dec 2026, staging only):
+    the admin surface is a public web service of its own; the mini-app's API stays `public`; none is `all`."""
     envs = process_envs(blueprint)
     assert {name: env["API_SURFACE"] for name, env in envs.items()} == {
         "api": "public",
+        "admin": "admin",
         "gateway": "public",
         "engine": "public",
         "arq": "public",
-        "admin": "admin",  # the worker's loopback child only
     }
-    children = worker_children(compose_env(render_env(blueprint, WORKER)))
-    (admin,) = [child for child in children if child.name == "admin"]
-    assert admin.argv[admin.argv.index("--host") + 1] == "127.0.0.1"
-    for svc in _services(blueprint).values():  # no service sets a surface of its own
-        assert all(item.get("key") != "API_SURFACE" for item in svc.get("envVars", []))
+    assert "all" not in {env.get("API_SURFACE") for env in envs.values()}
+    assert {child.name for child in worker_children(compose_env(render_env(blueprint, WORKER)))} == {
+        "engine",
+        "arq",
+    }  # one admin path: the worker's loopback child is gone
+    own = {  # the only service with a surface of its own, equal to what its launcher command pins
+        name: item["value"]
+        for name, svc in _services(blueprint).items()
+        for item in svc.get("envVars", [])
+        if item.get("key") == "API_SURFACE"
+    }
+    assert own == {ADMIN: SURFACES["admin"]}
+    assert render_env(blueprint, API)["API_SURFACE"] == SURFACES["api"]
+    assert _services(blueprint)[ADMIN]["type"] == "web"  # a public onrender.com URL
+
+
+def test_the_admin_service_holds_no_sms_or_migrator_secret(blueprint: dict[str, Any]) -> None:
+    """B28a (plan D4): the admin surface gets what the worker's admin child had (drop_app, the keys, the API's
+    hash secrets), and neither the SMS secrets (it serves no login, sends nothing) nor the migrator's."""
+    admin, api = render_env(blueprint, ADMIN), render_env(blueprint, API)
+    assert not {"AFROMESSAGE_TOKEN", "SMS_HOURLY_BUDGET_LOGIN", "SMS_HOURLY_BUDGET_NOTICES"} & set(admin)
+    assert "OTP_ALLOWED_NUMBERS" not in admin and admin["SMS_MODE"] == "sink"
+    assert not {"DROP_MIGRATOR_DB_USER", "DROP_MIGRATOR_DB_PASSWORD"} & set(admin)
+    assert "preDeployCommand" not in _services(blueprint)[ADMIN]
+    for secret in ("AUTH_HASH_SECRET", "RATE_LIMIT_KEY_SECRET", "DROP_APP_DB_PASSWORD"):
+        assert admin[secret] == api[secret]  # the private group's, never the gateway's own
+    assert {k for k in admin if k.endswith("_KEY_PATH")} == {k for k in api if k.endswith("_KEY_PATH")}
+    composed = process_envs(blueprint)["admin"]
+    assert composed["CORS_ORIGINS"] == ""  # the mini-app's origin never reaches admin routes (plan D6)
+    assert composed["DATABASE_URL"].startswith("postgresql+asyncpg://drop_app:")
 
 
 def test_datastores_are_private(blueprint: dict[str, Any]) -> None:
@@ -229,10 +267,11 @@ def test_the_gateway_gets_no_keys_or_sms_token(blueprint: dict[str, Any]) -> Non
     assert gateway["SMS_MODE"] == "sink"
     for secret in ("AUTH_HASH_SECRET", "RATE_LIMIT_KEY_SECRET"):  # its own, never the API's
         assert gateway[secret] != api[secret]
-        assert api[secret] == render_env(blueprint, WORKER)[secret]  # the admin API hashes as the API does
+        assert api[secret] == render_env(blueprint, WORKER)[secret]  # arq's jobs hash as the API does
+        assert api[secret] == render_env(blueprint, ADMIN)[secret]  # the admin API too (B28a)
     composed = process_envs(blueprint)["gateway"]
     assert "DATABASE_URL" not in composed and api["DROP_APP_DB_PASSWORD"] not in str(composed)
-    for name in (API, GATEWAY):  # the migrator's credentials: the worker only
+    for name in (API, ADMIN, GATEWAY):  # the migrator's credentials: the worker only
         assert not {"DROP_MIGRATOR_DB_USER", "DROP_MIGRATOR_DB_PASSWORD"} & set(render_env(blueprint, name))
 
 
@@ -285,3 +324,39 @@ def test_webhook_budgets_are_clamped(blueprint: dict[str, Any], monkeypatch: pyt
     for scope in ("ip", "net", "all"):
         assert getattr(api, f"rate_limit_webhook_invalid_{scope}_count") == 1
         assert getattr(api, f"rate_limit_webhook_invalid_{scope}_window_s") == 3600
+
+
+def _closed_resources(keys: KeySet) -> AppResources:
+    engine = create_engine("postgresql+asyncpg://nobody:x@127.0.0.1:1/none")  # never reached
+    return AppResources(
+        engine,
+        mock_telebirr(keys).adapter,  # never called by these requests
+        load_jwt_keys(keys.jwt_private, keys.jwt_public),
+        admin_keys=load_jwt_keys(None, keys.admin_public),
+    )
+
+
+def test_the_admin_service_answers_as_the_admin_surface(
+    blueprint: dict[str, Any], telebirr_keys: KeySet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B28a criterion 3: the admin service's own environment (render.yaml through the launcher) makes a
+    staging app that answers 401 to an admin call without a token, 404 to every other path (the docs
+    included), and no CORS to the mini-app's origin. No request reaches the database."""
+    settings = settings_from(process_envs(blueprint)["admin"], monkeypatch)
+    assert (settings.drop_env, settings.api_surface, settings.cors_origin_list) == ("staging", "admin", ())
+    app = create_app(settings, resources=_closed_resources(telebirr_keys))
+    with TestClient(app, raise_server_exceptions=False) as client:
+        assert client.get("/healthz").status_code == 200
+        for method, path in (("GET", "/v1/admin/drops"), ("POST", "/v1/admin/products")):
+            r = client.request(method, path)
+            assert (r.status_code, r.json()["code"]) == (401, "UNAUTHENTICATED")
+        r = client.get("/v1/admin/drops", headers={"Authorization": "Bearer not.a.token"})
+        assert r.status_code == 401
+        for path in ("/v1/drops", "/v1/config", "/v1/auth/otp/request", "/docs", "/openapi.json", "/"):
+            r = client.get(path)
+            assert (r.status_code, r.json()["code"]) == (404, "NOT_FOUND"), path
+        origin = "https://" + render_env(blueprint, API)["WEB_HOST"]
+        preflight = client.options(
+            "/v1/admin/drops", headers={"Origin": origin, "Access-Control-Request-Method": "POST"}
+        )
+        assert "access-control-allow-origin" not in preflight.headers

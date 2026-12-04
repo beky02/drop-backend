@@ -1,5 +1,27 @@
 # Contract changelog
 
+## 0.13.39 — 2026-12-04
+Patch bump (after B31a's 0.13.38). B28a (4 Dec 2026; the owner's decision in /pm's session: the admin API must be
+reachable at a normal https URL on staging, not only through an SSH tunnel): **staging serves the admin endpoints
+at a public address of their own.** Not breaking: no operation, field, status, `ErrorCode`, WS event, migration or
+golden change; descriptions only. Production is unchanged (the admin ingress, its allowlist and the TOTP identity
+proxy).
+- **The admin endpoints rule:** "served only by the admin ingress … reached through the VPN or an IP allowlist"
+  now holds for production; staging serves them at an admin address of their own too (still `/admin/*` only, any
+  other path under `/v1` 404 `NOT_FOUND`), a public https address with no VPN, allowlist or ingress: the admin token
+  is the only check there, and no 403 `FORBIDDEN` comes from an allowlist. The contract names no host (deployment
+  facts stay in the backend's runbook). The ingress paragraph's admin-ingress answers (the 64 KiB body limit, the
+  allowlist 403) now say "production".
+- **The admin token (the info sentence and the `adminBearer` scheme's description):** in staging the admin tokens
+  are signed by the operators with a staging-only key (no identity proxy, no 2FA; one key signs every admin id, so
+  the two-admin approvals are a rehearsal there), as since B28; the token rules (ES256, `typ: at+jwt`, audience
+  `drop-admin`, the roles, at most 1 h) are unchanged.
+- **Frontend:** nothing to build. The mini-app never calls admin endpoints. For V14 (the admin UI): once the console
+  has a host, calling the staging admin address from a browser needs a backend change first (the admin service
+  takes no CORS origin today); staging tokens are minted by an operator (no sign-in), and the free admin service
+  may take about a minute to wake after 15 idle minutes. No request is answered. **Sync 0.13.39:** generated types
+  unchanged (info and a scheme description only); marks unchanged (B21h 1, B23f 1).
+
 ## 0.13.38 — 2026-12-04
 Patch bump (after B16g's 0.13.37). B31a (4 Dec 2026; drop-frontend's request 025, after F64's real-backend smoke: a
 Detail opened a few seconds after a postpone got the shared copy made before it and kept the old start for its

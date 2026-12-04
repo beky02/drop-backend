@@ -63,3 +63,18 @@ database failover answered every in-flight request with 500.
   certificate on poorly; the same effect as two surfaces, with more operations.
 - **Leaving 500 for an unreachable database** (D5 = B): the mini-app shows an error instead of retrying, and the
   signup burst could fail on a pool wait.
+
+## Amendment — staging's admin surface on a public URL (B28a, 4 Dec 2026)
+The owner's decision in /pm's session, for **staging only**, after being told the cost: the admin API must be
+reachable at a normal https URL, not only through an SSH tunnel to the Render worker's loopback (B28 plan D2).
+- **Staging on Render** runs the admin surface as a web service of its own (`drop-staging-admin`,
+  `API_SURFACE=admin`), next to the public API (`API_SURFACE=public`). Decision 2 still holds there: one surface
+  per process, `all` refused, every public path 404 on the admin surface and every admin path 404 on the public
+  one, `RawPathGuard` on both. The launcher pins each command's surface (`tools/render_launch.py`, `SURFACES`).
+- **What staging lacks:** decision 1's admin ingress (allowlisted networks, `deny all`) and ADR-010's TOTP identity
+  proxy. On staging the admin token is the only check: ES256, signed on the owner's laptop with a staging-only key,
+  at most 1 hour. A leaked token works from anywhere until it expires. Staging holds team phone numbers and demo
+  money only. An IP allowlist was weighed and not taken (B28a plan D5: forgeable behind Cloudflare, the owner's
+  address changes); BACKLOG §4 keeps it as a row.
+- **Production is unchanged:** an admin ingress with its allowlist, then the TOTP identity proxy issuing the
+  tokens. Nothing in this amendment applies to it.

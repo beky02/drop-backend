@@ -1,4 +1,5 @@
-"""B28: `tools/render_launch.py` and `tools/render_db.py`'s pure parts (plan criteria 4 and 6).
+"""B28: `tools/render_launch.py` and `tools/render_db.py`'s pure parts (plan criteria 4 and 6). B28a: the
+`admin` web command and the worker without its admin child (plan criterion 2).
 
 The supervisor runs real child processes (small Python scripts) and waits by short sleep-paced polls; no
 database here (`tests/integration/test_render_predeploy.py` has one).
@@ -30,8 +31,10 @@ from tools.render_db import (
 )
 from tools.render_launch import (
     KEY_PATHS,
+    SURFACES,
     Child,
     LaunchError,
+    admin_command,
     api_command,
     check_key_files,
     compose_env,
@@ -39,6 +42,7 @@ from tools.render_launch import (
     gateway_command,
     render_port,
     supervise,
+    surface_env,
     worker_children,
 )
 
@@ -84,19 +88,16 @@ def test_children_never_get_the_migrator() -> None:
         assert all(MIGRATOR_PW not in value for value in env.values())
 
 
-def test_the_worker_runs_engine_arq_and_the_loopback_admin() -> None:
+def test_the_worker_runs_engine_and_arq() -> None:
+    """B28a (plan D2): the admin surface left the worker for its own web service: one admin path."""
     children = {child.name: child for child in worker_children(compose_env(_environ(API_SURFACE="public")))}
-    assert set(children) == {"engine", "arq", "admin"}
+    assert set(children) == {"engine", "arq"}
+    assert children["engine"].essential and not children["arq"].essential
     assert children["engine"].argv[1:] == ["-m", "app.entrypoints.engine"]
     assert children["arq"].argv[1:] == ["-m", "arq", "app.entrypoints.worker.WorkerSettings"]
-    admin = children["admin"]
-    assert admin.argv[admin.argv.index("--host") + 1] == "127.0.0.1"
-    assert admin.argv[admin.argv.index("--port") + 1] == "8002"
-    assert "--no-proxy-headers" in admin.argv
-    assert "--no-access-log" in admin.argv
-    assert admin.env["API_SURFACE"] == "admin"
-    assert admin.env["CORS_ORIGINS"] == ""
+    assert all("uvicorn" not in child.argv for child in children.values())
     assert children["engine"].env["API_SURFACE"] == "public"
+    assert not hasattr(render_launch, "ADMIN_PORT")  # nothing listens on the worker's loopback any more
 
 
 def test_web_commands_bind_render_port() -> None:
@@ -109,11 +110,87 @@ def test_web_commands_bind_render_port() -> None:
     assert api[api.index("--host") + 1] == "0.0.0.0"  # noqa: S104 - Render's rule
     assert api[api.index("--port") + 1] == "10000"
     assert {"--no-proxy-headers", "--no-access-log"} <= set(api)
+    assert admin_command("10000") == api  # B28a: the admin service runs the same app with the API's flags
+    assert admin_command("8080")[admin_command("8080").index("--port") + 1] == "8080"
     gateway = gateway_command("10000")
     assert gateway[3] == "app.entrypoints.gateway:app"
     assert gateway[gateway.index("--ws-per-message-deflate") + 1] == "false"
     assert gateway[gateway.index("--ws-max-size") + 1] == "4096"
     assert {"--no-proxy-headers", "--no-access-log"} <= set(gateway)
+
+
+@pytest.mark.parametrize(
+    ("what", "given", "logged"),
+    [
+        ("api", "public", False),
+        ("api", None, False),
+        ("api", "admin", True),
+        ("api", "all", True),
+        ("admin", "admin", False),
+        ("admin", "public", True),  # Render's group value winning over the service's: still the admin surface
+        ("admin", "all", True),
+    ],
+)
+def test_each_web_command_pins_its_surface(what: str, given: str | None, logged: bool) -> None:
+    """B28a (plan D3): `api` serves `public`, `admin` serves `admin` with no CORS origins, whatever Render's
+    environment says; a differing value is named in the log (a Blueprint mistake shows), never obeyed."""
+    env = {"CORS_ORIGINS": "https://drop-frontend-gamma.vercel.app", "OTHER": "kept"}
+    if given is not None:
+        env["API_SURFACE"] = given
+    lines: list[str] = []
+    pinned = surface_env(env, what, say=lines.append)
+    assert pinned["API_SURFACE"] == SURFACES[what] == {"api": "public", "admin": "admin"}[what]
+    assert pinned["CORS_ORIGINS"] == ("" if what == "admin" else env["CORS_ORIGINS"])
+    assert pinned["OTHER"] == "kept" and env.get("API_SURFACE") == given  # the input is left as it was
+    assert lines == (
+        [f"API_SURFACE={given!r} from Render ignored: `{what}` serves {SURFACES[what]!r}"] if logged else []
+    )
+
+
+def test_the_pin_covers_every_spelling_of_the_names() -> None:
+    """Security-privacy n1: Settings reads names in any case, so `api_surface=public` beside
+    `API_SURFACE=admin` would win; the pinned names go in every spelling before the pinned values are set."""
+    env = {"API_SURFACE": "admin", "api_surface": "public", "Cors_Origins": "https://x.example"}
+    env["OTHER"] = "kept"
+    admin = surface_env(env, "admin", say=lambda _: None)
+    assert {k: v for k, v in admin.items() if k.upper() in ("API_SURFACE", "CORS_ORIGINS")} == {
+        "API_SURFACE": "admin",
+        "CORS_ORIGINS": "",
+    }
+    api = surface_env(env, "api", say=lambda _: None)
+    assert [k for k in api if k.upper() == "API_SURFACE"] == ["API_SURFACE"]
+    assert api["API_SURFACE"] == "public"
+    assert api["Cors_Origins"] == "https://x.example" and api["OTHER"] == admin["OTHER"] == "kept"
+
+
+def test_the_admin_command_execs_uvicorn_on_port(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B28a criterion 2: `render_launch admin` checks the key files, waits for the schema as the API does,
+    then becomes the API's uvicorn on Render's `PORT` with the admin surface, no CORS and no migrator."""
+    keys = {name: tmp_path / f"{name.lower()}.pem" for name in KEY_PATHS}
+    for path in keys.values():
+        path.write_text("key")
+    environ = {
+        **_environ(API_SURFACE="public", CORS_ORIGINS="https://drop-frontend-gamma.vercel.app", PORT="10123"),
+        **{name: str(path) for name, path in keys.items()},
+    }
+    for name in list(os.environ):
+        monkeypatch.delenv(name)
+    for name, value in environ.items():
+        monkeypatch.setenv(name, value)
+    waited: list[str] = []
+    execs: list[tuple[list[str], dict[str, str]]] = []
+    monkeypatch.setattr(render_launch, "wait_for_schema", waited.append)
+    monkeypatch.setattr(render_launch, "_exec", lambda argv, env: execs.append((argv, env)))
+    assert render_launch.main(["admin"]) == 0
+    ((argv, env),) = execs
+    assert argv == admin_command("10123")
+    assert (env["API_SURFACE"], env["CORS_ORIGINS"]) == ("admin", "")
+    assert make_url(env["DATABASE_URL"]).username == "drop_app"
+    assert make_url(waited[0]).username == "drop_app"  # the API's own role
+    assert not {"DROP_MIGRATOR_DB_USER", "DROP_MIGRATOR_DB_PASSWORD", "DROP_APP_DB_PASSWORD"} & set(env)
+    assert all(MIGRATOR_PW not in value for value in env.values())
+    monkeypatch.delenv("JWT_PRIVATE_KEY_PATH")
+    assert render_launch.main(["admin"]) == 1  # a secret file missing: refused before uvicorn
 
 
 @pytest.mark.parametrize(

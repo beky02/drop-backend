@@ -250,6 +250,14 @@ def test_the_postman_collection_matches_the_contract_and_holds_no_secret() -> No
     assert "eyJ" not in raw and "BEGIN" not in raw  # no token, no key
     variables = {v["key"]: v for v in json.loads(raw)["variable"]}
     assert variables["adminToken"]["value"] == "" and variables["adminToken"]["type"] == "secret"
+    # B28a (security-privacy M1): the token goes to baseUrl, so its default fails closed: a host that never
+    # resolves (RFC 6761), and a collection-level guard that stops every request until it is set. Never a
+    # plausible onrender.com name (Render suffixes taken names: the plain one may be a stranger's service).
+    assert variables["baseUrl"]["value"] == "https://set-admin-url-from-render.invalid"
+    assert "localhost" not in raw and "http://" not in raw and "drop-staging-admin.onrender.com" not in raw
+    (guard,) = json.loads(raw)["event"]
+    script = "\n".join(guard["script"]["exec"])
+    assert guard["listen"] == "prerequest" and "throw new Error" in script and ".invalid" in script
     items = {i["name"]: i["request"] for i in json.loads(raw)["item"]}
     product = json.loads(items["1. Add a product"]["body"]["raw"])
     product["images"] = [IMG]  # the example's placeholder host

@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "DROP staging admin (B29)",
-    "description": "The admin API on the Render staging worker's loopback, through an SSH tunnel (docs/runbooks/render-staging.md, From Postman). Holds no token or key: keep the token from `make -s staging-admin-token ROLE=OPS TTL=900` in Postman's Vault, or in adminToken's current value only.",
+    "description": "The staging admin API at its own URL, the drop-staging-admin web service on Render (B28a; docs/runbooks/render-staging.md, From Postman). Set baseUrl to the URL shown on that service's Render page, exactly (never the name typed from memory: if Render added a suffix, the plain name may be someone else's service, and the token would go to them). Until baseUrl is set, every request stops before it is sent. No tunnel. Holds no token or key: keep the token from `make -s staging-admin-token ROLE=OPS TTL=900` in Postman's Vault, or in adminToken's current value only. The token is the only guard in front of these routes: never share it, a workspace with it, or an export holding it.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -14,10 +14,25 @@
       }
     ]
   },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// B28a: the admin token goes to baseUrl, so stop unless it is an https origin set from the Render page",
+          "const base = pm.variables.get('baseUrl') || '';",
+          "if (!/^https:\\/\\/[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$/.test(base) || base.endsWith('.invalid')) {",
+          "  throw new Error('Set baseUrl to the URL on drop-staging-admin\\'s Render page (https://…, no path, no / at the end)');",
+          "}"
+        ]
+      }
+    }
+  ],
   "variable": [
     {
       "key": "baseUrl",
-      "value": "http://localhost:8002"
+      "value": "https://set-admin-url-from-render.invalid"
     },
     {
       "key": "adminToken",
