@@ -1,5 +1,28 @@
 # Contract changelog
 
+## 0.13.38 — 2026-12-04
+Patch bump (after B16g's 0.13.37). B31a (4 Dec 2026; drop-frontend's request 025, after F64's real-backend smoke: a
+Detail opened a few seconds after a postpone got the shared copy made before it and kept the old start for its
+10-minute life): **an admin's or the engine's change to a drop ends the server's own shared copies of the drop
+reads.** Not breaking: the same answers, only fresher. No operation, field, status, `ErrorCode`, WS event, migration
+or golden change; descriptions only.
+- **The `Cache-Control` rule's shared-reads paragraph (new sentences):** a publish, postpone, cancel, pause, resume,
+  start or close of a drop ends the server's shared copies of `GET /drops/{dropId}`, `GET /drops/by-code/{code}` and
+  every `GET /drops` page **within about a second** (not "at once", as request 025 asked: the server hears the change
+  through its outbox relay, a poll every 50 ms and a Redis message), so no read after that is answered from a copy
+  made before the change. **While the server can't hear these changes** (an outage of its event channel) a copy may
+  still be up to N seconds old, as before. A cache outside the server (none stands in front today) may serve one for
+  up to N seconds. Counts, a LIVE drop's `deadlineAt` and a `joinOpen` that turns with time (at
+  `registrationOpensAt`, at `deadlineAt`) aren't such changes: still up to N seconds old. `GET /drops/{dropId}/result`
+  and `GET /winners` keep their N (30 and 10).
+- **`GET /drops`, `GET /drops/by-code/{code}`, `GET /drops/{dropId}`:** "may be up to 5 s old, except after an
+  admin's or the engine's change to the drop"; the detail's list now names what stays up to 5 s old (counts, a LIVE
+  drop's `deadlineAt`, a `joinOpen` that turns with time) apart from `status`, `startAt` and
+  `postponedFromStartAt`, which follow a change within about a second.
+- **Frontend (mini-app):** nothing to build. The real-backend smoke can read a screen right after an admin change
+  (allow about a second) instead of waiting past the shared age (F64's 6 s). Request 025 → `in-contract` on the
+  merge.
+
 ## 0.13.37 — 2026-12-03
 Patch bump (after B26c's 0.13.36). B16g (3 Dec 2026; drop-frontend's ask after F63, "stay signed in"; the owner's
 yes through drop-frontend's PM, then directly in /pm's session, "Start both"): **a lost refresh answer gets one
