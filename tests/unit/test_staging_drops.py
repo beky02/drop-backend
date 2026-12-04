@@ -183,6 +183,9 @@ def test_the_admin_url_is_an_https_origin(raw: str, origin: str) -> None:
         "https://-a.example",
         "https://a_b.example",
         "http://[::2]:8002",
+        "https://a.example\n.evil.example",  # security re-review: urlsplit would join these into one host
+        "https://a.example\t.evil.example",
+        "https://a.example .evil.example",
     ],
 )
 def test_the_admin_url_is_refused_without_echoing_it(raw: str) -> None:

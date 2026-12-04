@@ -545,6 +545,9 @@ Rotate **between drops**: the processes still running hold the old values until 
   it expires (B28a: no VPN or allowlist). Stop it at once, then end every admin token:
   1. **Suspend `drop-staging-admin`** (its **Settings → Suspend**): no admin call gets through from then on. Players
      don't notice (the mini-app never calls it).
+     Only one short token leaked, and the laptop key itself is safe? Staying suspended until that token's expiry
+     has passed (15 minutes usually, at most an hour) closes it too, with no new key: then **Resume**, and skip to
+     step 5. Otherwise go on.
   2. Make a new key set in a new empty folder:
 
      ```bash
@@ -553,7 +556,8 @@ Rotate **between drops**: the processes still running hold the old values until 
 
   3. In `drop-staging-private`'s **Secret Files**, replace only `admin_es256.pub` with the new folder's
      `upload/admin_es256.pub`. Then **Resume** `drop-staging-admin` and **Manual Deploy** it (it is the only service
-     that serves admin routes; the old key's tokens now answer `401`).
+     that serves admin routes). Until that deploy is **Live**, the resumed instance may still trust the old key:
+     once it is, check that a token signed with the old key answers `401`.
   4. Sign new tokens with the new key:
 
      ```bash
@@ -601,7 +605,7 @@ Rotate **between drops**: the processes still running hold the old values until 
 | Production design | Staging on Render | Why it is acceptable here |
 |---|---|---|
 | An admin ingress behind a VPN or an IP allowlist, then a TOTP identity proxy that issues the tokens (ADR-010, `infra/README.md`) | The admin API at its own public URL (`drop-staging-admin`, B28a), with no VPN, allowlist or TOTP proxy. Tokens signed on your laptop with a staging-only key, at most an hour. | Your decision of 4 Dec 2026, for staging only: the token is the only guard. Staging holds team numbers and demo money only. The admin ingress and the TOTP proxy remain production requirements. |
-| An nginx public ingress: the path allowlist, encoded-path refusal, body limits, the share host's server, the read timeout, per-address socket caps (`infra/deploy/nginx/`) | Render's proxy behind Cloudflare. The API's own `API_SURFACE=public` (404 to every admin path, any spelling), `AdminPathGuard` and rate limits. **No request-body limit** outside the webhook's (8 KiB): the app reads a body of any size Render and Cloudflare pass (BACKLOG §4 has the row). | Team traffic only. **Share links (`https://<SHARE_HOST>/d/<code>`) don't open on staging**: nothing serves `/d/` there until drop-frontend's host forwards it to `/v1/share/<code>`. |
+| An nginx public ingress: the path allowlist, encoded-path refusal, body limits, the share host's server, the read timeout, per-address socket caps (`infra/deploy/nginx/`) | Render's proxy behind Cloudflare. The API's own `API_SURFACE=public` (404 to every admin path, any spelling), `AdminPathGuard` and rate limits. **No request-body limit** outside the webhook's (8 KiB): the app reads a body of any size Render and Cloudflare pass (task B28b caps it). | Team traffic only. **Share links (`https://<SHARE_HOST>/d/<code>`) don't open on staging**: nothing serves `/d/` there until drop-frontend's host forwards it to `/v1/share/<code>`. |
 | Redis with per-client credentials, and `arq:*` denied to every client but the worker | One private Key Value instance on Render's private network, shared credentials | Not reachable from outside Render (`ipAllowList: []`) |
 | A synchronous Postgres replica and failover (TDD §1.4); `log_error_verbosity = terse`; chrony slewing the database host's clock | One managed instance. Render runs its clock and its logs. | No failover drills on staging |
 | One active engine and a standby | One engine in the worker; Render restarts it | A restart takes the leader lock again within seconds |

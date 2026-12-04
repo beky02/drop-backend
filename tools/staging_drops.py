@@ -153,6 +153,8 @@ def admin_url(environ: Mapping[str, str]) -> str:
     raw = environ.get(ADMIN_URL_VAR, "").strip()
     if not raw:
         raise StagingError(hint)
+    if any(c.isspace() or not c.isprintable() for c in raw):  # urlsplit drops tabs and newlines silently
+        raise StagingError(f"{ADMIN_URL_VAR} must be an https origin, nothing after the host; {hint}")
     try:
         parts = urlsplit(raw)
         port = parts.port  # raises ValueError on a malformed port

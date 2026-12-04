@@ -53,8 +53,8 @@ no money path.
   - `RawPathGuard` (the plain spelling only) and `SurfaceGuard` (`/docs`, `/openapi.json` and every public path
     404 on the admin surface);
   - the idempotency keys, the two-admin approvals (a rehearsal on staging: one laptop key signs any `sub`);
-    *(corrected after the contract-keeper's MINOR 3: `JsonRoute` has no size cap. On Render nothing limits a
-    request body but the webhook's 8 KiB; the body is read before the token check. A §4 row; not built here: a
+    *(corrected after the contract-keeper's MINOR 3: `JsonRoute` has no size cap. Nothing in the app limits a
+    request body but the webhook's 8 KiB (only what Render and Cloudflare pass); the body is read before the token check. A §4 row; not built here: a
     limit in the HTTP stack is a perf path)*
   - rate limits: the admin user search's (30 per 10 min per admin). No per-address limit on 401s: a token can't be
     guessed (ES256), and a flood costs the free instance's CPU only. Listed in the report's risks.
