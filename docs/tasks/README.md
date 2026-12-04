@@ -31,7 +31,8 @@ second (drop-frontend's 025). B12c and B12d part A merged (invariants); the rest
 Staging: live on Render since 1 Dec (B28); B25a, B30, B31, 0024, B26c, B12c, B12d, B16g and B31a wait for one
 redeploy. Before paid production: B20e (top-ups), P5, KYC.
 
-- **In flight:** none
+- **In flight:** [B28a](B28a/spec.md) (started 4 Dec 2026, own session) — the admin API on a public staging URL
+  (the owner's direct decision, 4 Dec 2026; S–M; security-privacy review required).
 - **Next:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks, B12d's part B (S–M, ~1–1.5 h + `make
   gate` with `EXTRA=` the 7 fixture files, BACKLOG §3). The only ready task whose first part waits on no one.
 - **Then:** [B30a](B30a/spec.md) — the socket drops on staging, after the redeploy and drop-frontend's socket log;
