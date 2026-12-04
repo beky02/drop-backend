@@ -32,7 +32,8 @@ B12e–B12h and [B12i](B12i/spec.md). Staging: live on Render since 1 Dec (B28);
 B12d, B16g, B31a and B28a: redeployed 4 Dec 2026 by the owner (the admin API at its own URL works; B31's
 headers seen; B31a's postpone check and the invariants run not done yet). Before paid production: B20e (top-ups), P5, KYC.
 
-- **In flight:** none
+- **In flight:** [B25e](B25e/spec.md) (started 4 Dec 2026, own session) — a short start lead for test drops on staging
+  (the owner's ask: a drop starting about 5 minutes after it is made; production keeps 15; patch 0.13.40, B21j then 0.13.41).
 - **Next:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks, B12d's part B (S–M, ~1–1.5 h + `make
   gate` with `EXTRA=` the 7 fixture files, BACKLOG §3). The only ready task whose first part waits on no one.
 - **Then:** [B30a](B30a/spec.md) — the socket drops on staging, after the redeploy and drop-frontend's socket log;
