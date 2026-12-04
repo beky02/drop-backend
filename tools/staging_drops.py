@@ -3,7 +3,7 @@
     python -m tools.staging_drops product --name "Galaxy A17" --cost-etb 33000 --image https://…/a17.webp
     read -rs TOKEN && export TOKEN      # paste a token from `make staging-admin-token ROLE=OPS` on the laptop
     export ADMIN_API_URL=https://<the host on drop-staging-admin's Render page>   # exactly as shown there
-    python -m tools.staging_drops drop --product <id from above> --start-in 20
+    python -m tools.staging_drops drop --product <id from above> --start-in 6
     python -m tools.staging_drops list
 
 - `product` adds one product to DROP's catalogue as the database's owner (the migrator: the worker's Shell has
@@ -14,7 +14,11 @@
   as for any admin, then publishes it. B28a: the admin API is the `drop-staging-admin` web service, at the URL
   in `ADMIN_API_URL` (its Render page; an https origin), no longer the worker's loopback. Default terms
   (`GET /config` `defaultDrop`: ETB 10 entry, the ETB 2–40 ladder, the five phases); `--start-in` minutes
-  from now (at least 20: the server wants 15, B25a). Registration opens at once. The drop starts at its time
+  from now, 6 by default (B25e). The server's start lead is the floor: 1 minute on staging (render.yaml's
+  `MIN_START_LEAD_S` on drop-staging-admin), 15 minutes where it isn't set; the tool asks at least 2 (the lead
+  plus a minute for a sleeping admin service to wake), and a start the server finds too soon comes back as its
+  422, printed as is. A drop starting less than 10 minutes after its publish gets no 15-minute reminder.
+  Registration opens at once. The drop starts at its time
   however many joined (no funding gate since B25a). B26c (contract 0.13.36): each phase is sent with its
   kind, and neither `maxDurationS` nor `minRegistrations` (admin create refuses both; `--min-registrations`
   went with them). The admin token comes from `TOKEN` (an OPS or ADMIN token): never on the command line,
@@ -41,7 +45,8 @@ from urllib.parse import urlsplit
 ADMIN_URL_VAR: Final = "ADMIN_API_URL"  # B28a: the drop-staging-admin service's URL (its Render page)
 _LOOPBACK: Final = frozenset({"127.0.0.1", "localhost", "::1"})  # plain http only to these (tests and dev)
 _HOST_NAME: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")  # letters, digits, . and -
-MIN_START_IN: Final = 20  # minutes; the server refuses a start less than 15 minutes away (B25a)
+MIN_START_IN: Final = 2  # minutes: staging's 1-minute lead (B25e) plus a minute for the admin service to wake
+DEFAULT_START_IN: Final = 6  # minutes: the owner's ~5-minute test drop (B25e)
 CONDITIONS: Final = ("NEW", "USED", "REFURBISHED")
 CATEGORIES: Final = ("PHONE", "TV", "APPLIANCE", "AIRTIME", "OTHER")
 MAX_COST_ETB: Final = 10_000_000
@@ -121,7 +126,10 @@ def drop_body(product_id: uuid.UUID, *, start_in_min: int, now: datetime) -> dic
     from app.core.schedule import PHASE_KINDS
 
     if start_in_min < MIN_START_IN:
-        raise StagingError(f"--start-in must be at least {MIN_START_IN} minutes (the server wants 15)")
+        raise StagingError(
+            f"--start-in must be at least {MIN_START_IN} minutes (the server's start lead is the floor: "
+            "1 minute on staging)"
+        )
     return {
         "productId": str(product_id),
         "startAt": _iso(now + timedelta(minutes=start_in_min)),
@@ -266,7 +274,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     product.add_argument("--condition", default="NEW", choices=CONDITIONS)
     drop = sub.add_parser("drop", help="create and publish a drop (admin API, TOKEN)")
     drop.add_argument("--product", required=True, help="the product id `product` printed")
-    drop.add_argument("--start-in", type=int, default=20, help=f"minutes from now (at least {MIN_START_IN})")
+    drop.add_argument(
+        "--start-in",
+        type=int,
+        default=DEFAULT_START_IN,
+        help=f"minutes from now (at least {MIN_START_IN}; the server's start lead is the floor)",
+    )
     sub.add_parser("list", help="the drops the admin API knows (TOKEN)")
     args = parser.parse_args(argv)
     environ = dict(os.environ)

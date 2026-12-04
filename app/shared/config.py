@@ -23,7 +23,13 @@ from app.core.fees import DEFAULT_ENTRY_FEE_SANTIM, DEFAULT_LADDER_SANTIM, valid
 from app.core.money import BALANCE_CAP_SANTIM, Santim
 from app.core.otp import max_web_host_length
 from app.core.phone import normalize_msisdn
-from app.core.schedule import PHASE_KINDS, PhaseKind, validate_phase_kinds, validate_phases
+from app.core.schedule import (
+    MIN_START_LEAD_MS,
+    PHASE_KINDS,
+    PhaseKind,
+    validate_phase_kinds,
+    validate_phases,
+)
 
 Env = Literal["dev", "test", "staging", "production"]
 # The deployments known not to be production (0001's `TEST_CREDIT` guard lists the same three). Anything else
@@ -308,6 +314,12 @@ class Settings(BaseSettings):
     relay_redis_timeout_ms: int = Field(default=1000, ge=10, le=30_000)
     # B07 two-admin approvals (ADR-013): a pause / resume / cancel request waits this long for a second admin
     admin_approval_ttl_s: int = Field(default=900, ge=60, le=24 * 3600)
+    # B25e: the start lead, in whole seconds: how far ahead a drop's start must be at admin create, publish
+    # and a postpone's new start (its request and its approval). 900 (15 min, players' notice: B25a plan D2)
+    # by default and never less in production (`_start_lead_guard`); dev, test and staging may go down to 60
+    # for test drops (the owner, 4 Dec 2026). At most a day: a value meant as milliseconds (900000) would
+    # refuse every drop.
+    min_start_lead_s: int = Field(default=MIN_START_LEAD_MS // 1000, ge=60, le=86_400)
 
     # B06 rate limits (ADR-011; B04 decision 2). Counts per window; the bid interval is per user per drop.
     rate_limit_bid_interval_ms: int = Field(default=700, ge=1, le=60_000)
@@ -618,7 +630,22 @@ class Settings(BaseSettings):
                 raise ValueError("SMS_SINK_URL must be https or on this host outside dev and test")
         self._sms_provider_guards()  # B16b, after B10's
         self._client_config_guards()  # B18, after the older guards (so their errors come first)
+        self._start_lead_guard()  # B25e, last
         return self
+
+    def _start_lead_guard(self) -> None:
+        """B25e: production (fail closed: any deployment not known to be dev, test or staging) never takes a
+        start lead under 15 minutes (`core.schedule.MIN_START_LEAD_MS`, players' notice)."""
+        if self.drop_env not in NOT_PRODUCTION and self.min_start_lead_ms < MIN_START_LEAD_MS:
+            raise ValueError(
+                f"MIN_START_LEAD_S must be at least {MIN_START_LEAD_MS // 1000} in production "
+                "(players get 15 minutes' notice of a drop's start)"
+            )
+
+    @property
+    def min_start_lead_ms(self) -> int:
+        """`MIN_START_LEAD_S` in milliseconds, as `core.schedule` takes it (B25e)."""
+        return self.min_start_lead_s * 1000
 
     def _sms_provider_guards(self) -> None:
         """B16b (ADR-018 D2): AfroMessage's settings. Nothing is required with the sink; with

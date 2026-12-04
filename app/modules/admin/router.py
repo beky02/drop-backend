@@ -134,7 +134,7 @@ async def create_drop(
         if stored is not None:
             return JSONResponse(stored.body, status_code=stored.status_code)
         now = await db_now_ms(conn)
-        view = await create_draft(conn, body.spec(), now)
+        view = await create_draft(conn, body.spec(), now, lead_ms=settings_of(request).min_start_lead_ms)
         out = to_json(detail_out(view, 0, {}, now=now))  # a DRAFT: `joinOpen` false
         await store(conn, admin.admin_id, key, req_hash, 201, out, scope="admin")
         await audit_write(
@@ -194,7 +194,8 @@ async def _request_postpone(
         problem = postpone_problem(peek.status, peek.start_at, peek.now)
         if problem is not None:
             raise problem
-        check_postpone_start(peek.start_at, peek.registration_opens_at, start_at, peek.now)
+        lead_ms = settings_of(request).min_start_lead_ms  # B25e: the server's start lead
+        check_postpone_start(peek.start_at, peek.registration_opens_at, start_at, peek.now, lead_ms=lead_ms)
         approval = await request_command(
             conn,
             "postpone",
@@ -260,7 +261,8 @@ async def _approve_postpone(
                 detail,
                 errors=[{"loc": ["body", "startAt"], "msg": detail, "type": "approval.start_at"}],
             )
-        result = await postpone(conn, drop, now, requested)  # re-checked first (409 / 422), then applied
+        # re-checked first (409 / 422, with the request's lead, B25e), then applied
+        result = await postpone(conn, drop, now, requested, lead_ms=settings_of(request).min_start_lead_ms)
         await mark_approved(conn, approval, approver=admin.admin_id, note=body.reason, now=now)
         ctx = CommandContext(approval.id, approval.requested_by, admin.admin_id, approval.reason, body.reason)
         told = await postpone_notices(
@@ -320,7 +322,7 @@ async def _publish(
             return JSONResponse(stored.body, status_code=stored.status_code)
         locked = await lock_for_publish(conn, drop_id)  # drops FOR UPDATE (rule 3)
         now = await db_now_ms(conn)  # the DB clock after the lock
-        view = await publish(conn, locked, now)
+        view = await publish(conn, locked, now, lead_ms=settings_of(request).min_start_lead_ms)
         out = await _row(conn, view, now)
         await store(conn, admin.admin_id, key, req_hash, 200, out, scope="admin")
         await audit_write(

@@ -28,11 +28,13 @@ for a drop stored without them (made before B26c), by its number of phases (`def
 end: five → all five, 1–4 → the first n−1 of WARMUP, HEATING, HOT, then FINAL); else none (6–8 phases, which
 admin create accepted before B26c: no valid naming exists). Never hashed.
 
-The schedule (`validate_schedule`, admin create and publish): the start in the future and at least
-`MIN_START_LEAD_MS` (15 min) away, registration opening before it. B25a (no funding gate, O6): the 30 minutes
-were the T−30 gate's window (B07 plan D3), and registration had to open by T−30 min; what is left is players'
-notice (B25a plan D2): `REMINDER_15M` is sent between T−15 and T−10 min, so a start less than 10 minutes away
-would never get it. A join stays open while the drop is LIVE (ADR-019), so a late opening loses nobody.
+The schedule (`validate_schedule`, admin create and publish): the start in the future and at least the lead
+away, registration opening before it. B25a (no funding gate, O6): the 30 minutes were the T−30 gate's window
+(B07 plan D3), and registration had to open by T−30 min; what is left is players' notice (B25a plan D2):
+`REMINDER_15M` is sent between T−15 and T−10 min, so a start less than 10 minutes away would never get it. A
+join stays open while the drop is LIVE (ADR-019), so a late opening loses nobody. B25e: the lead is the
+caller's (`lead_ms`, the server's `MIN_START_LEAD_S`), by default `MIN_START_LEAD_MS` (15 min), which
+production never goes below; a test environment may take 1 minute, and a drop that close gets no reminder.
 
 A postpone's new start (`validate_postpone`, B25, ADR-020 §5): later than the drop's current start
 (`START_NOT_LATER`), then admin create's schedule rules (`validate_schedule`) with the drop's own
@@ -171,14 +173,23 @@ def kind_at(kinds: Sequence[PhaseKind] | None, index: int) -> PhaseKind | None:
     return None if kinds is None else kinds[index]
 
 
-def validate_schedule(registration_opens_at: int, start_at: int, now: int) -> ScheduleCheck:
-    """A new or published drop starts in the future, at least `MIN_START_LEAD_MS` (15 min) away, and
-    registration opens before it starts (B25a: no T−30 rule, the funding gate is gone). Start rules first,
-    then the registration rule; the first failure wins."""
+def _lead(lead_ms: int) -> int:
+    if require_int(lead_ms, "lead_ms") < 0:
+        raise ValueError("lead_ms must be >= 0")
+    return lead_ms
+
+
+def validate_schedule(
+    registration_opens_at: int, start_at: int, now: int, *, lead_ms: int = MIN_START_LEAD_MS
+) -> ScheduleCheck:
+    """A new or published drop starts in the future, at least `lead_ms` away (the server's start lead, B25e;
+    by default `MIN_START_LEAD_MS`, 15 min), and registration opens before it starts (B25a: no T−30 rule, the
+    funding gate is gone). Start rules first, then the registration rule; the first failure wins."""
     require_int(registration_opens_at, "registration_opens_at")
+    lead = _lead(lead_ms)
     if require_int(start_at, "start_at") <= require_int(now, "now"):
         return "START_NOT_IN_FUTURE"
-    if start_at - now < MIN_START_LEAD_MS:
+    if start_at - now < lead:
         return "START_TOO_SOON"
     if registration_opens_at >= start_at:
         return "REGISTRATION_NOT_BEFORE_START"
@@ -186,15 +197,22 @@ def validate_schedule(registration_opens_at: int, start_at: int, now: int) -> Sc
 
 
 def validate_postpone(
-    current_start_at: int, new_start_at: int, registration_opens_at: int, now: int
+    current_start_at: int,
+    new_start_at: int,
+    registration_opens_at: int,
+    now: int,
+    *,
+    lead_ms: int = MIN_START_LEAD_MS,
 ) -> PostponeCheck:
     """A postpone's new start (B25): later than the current start (`START_NOT_LATER`), then admin create's
-    schedule rules (`validate_schedule`: in the future, at least 15 min away, registration opening before
-    it, which always holds for a start that only moves later). No upper bound (the owner,
-    1 Dec 2026: no cap). The caller checks the drop's status and that its current start hasn't come."""
+    schedule rules (`validate_schedule` with the same `lead_ms`: in the future, at least the lead away,
+    registration opening before it, which always holds for a start that only moves later). No upper bound
+    (the owner, 1 Dec 2026: no cap). The caller checks the drop's status and that its current start hasn't
+    come."""
+    _lead(lead_ms)
     if require_int(new_start_at, "new_start_at") <= require_int(current_start_at, "current_start_at"):
         return "START_NOT_LATER"
-    return validate_schedule(registration_opens_at, new_start_at, now)
+    return validate_schedule(registration_opens_at, new_start_at, now, lead_ms=lead_ms)
 
 
 def join_open(status: str, registration_opens_at: int, deadline_at: int | None, now: int) -> bool:
