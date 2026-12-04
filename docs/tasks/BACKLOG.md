@@ -2348,6 +2348,15 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   encoded-path 400, no per-address 429), which the contract never said; B28a labelled only the admin ingress's
   answers "production". Label the whole paragraph production-only (descriptions only) — B28a contract-keeper
   MINOR 2, report §6 item 7 — in the next contract patch
+- [ ] The socket's order after `sub`, in words (`contracts/ws-events.schema.json`, the top description): the
+  gateway already sends a sub's snapshot (or lobby) before every message for that drop that arrived during its
+  read, buffered from the attach and flushed after it (`app/modules/live/hub.py` `_sync`, §3.3; a cached snapshot
+  is never served once a message arrived since its read began), so on one socket no broadcast a snapshot
+  predates comes before it (`tests/unit/live/test_hub.py::test_buffered_messages_the_snapshot_covers_are_dropped`,
+  `test_snapshot_cache_is_never_older_than_the_socket`). The contract implies it ("the snapshot always wins")
+  but doesn't say it; it holds per socket, not across a replaced one. One sentence, descriptions only —
+  drop-frontend's question (F71 L6 / F12i contract N3, 4 Dec 2026, /pm's answer) — in the next contract patch
+  (B21j's 0.13.40), with the row above
 - [ ] Optional: `ADMIN_API_URL` as an OWNER line in render.yaml's `drop-staging` group, with `render_launch admin`
   refusing a value naming another `.onrender.com` host than its own `RENDER_EXTERNAL_URL` (as `check_live_ws_url`
   does for the gateway), so `tools/staging_drops.py` reads a checked value with no `export` in the Shell. Not taken
