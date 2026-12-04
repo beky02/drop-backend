@@ -51,18 +51,21 @@ eviction row; the owner said start it (4 Dec 2026). Summary:
 
 ## 3. Runs
 
-- **`make check`** on `e2249b8`: green — 5,007 passed, 1 skipped; ruff, mypy, import-linter (6 contracts kept).
+- **`make check`** on `e2249b8` (before the reviews): green — 5,007 passed, 1 skipped; ruff, mypy, import-linter (6 contracts kept).
 - **`make openapi`** (contract drift): OK.
 - **Slow files by file** on `e2249b8`, on AC power at load 15–16: `test_b31a_drop_changes.py`, `test_b31_shared_reads.py`,
   `test_drops_api.py`, `test_engine_lifecycle.py`, `test_admin_lifecycle_api.py`, `test_admin_postpone_api.py`,
   `test_admin_drops_api.py`, `test_notifications.py`, `test_api_startup.py`, `test_gateway_feed.py`: **259 passed** in
   250 s.
-- **After the review fixes** (see §4): (filled in below)
+- **After the review fixes** (`a7c510b`, see §4): `make check` green — **5,014 passed**, 1 skipped; `make openapi`:
+  drift OK; the slow files again plus the suites the moved close/cancel rows reach (`test_outbox_relay.py`,
+  `tests/concurrency/test_cancel_concurrency.py`, `test_bid_vs_closer.py`, `test_engine_failover.py`,
+  `tests/contract/test_b07_responses_match_contract.py`): **279 passed** in 268 s (AC power, load 18).
 - **`tools/timing_scan.py`:** nothing unlisted (the start and close tests first raced a 5 s start and a 4 s deadline
   against their first reads; they now make their copies before the engine runs, so there is no race to list).
 - **Not run (owed, BACKLOG §3, the owner's standing word of 27 Nov 2026):**
-  - `make gate`: `DRY=1` picks **154 of 190 slow files, 2,510 tests** (`tests/_api.py`'s `start_api` gained a
-    parameter, so every suite that starts the API is reached).
+  - `make gate`: `DRY=1` on `a7c510b` picks **156 of 190 slow files, 2,519 of 3,076 tests** (`tests/_api.py`'s
+    `start_api` gained a parameter, so every suite that starts the API is reached).
   - `make perf AB=main`: perf paths `app/entrypoints/api.py` (the HTTP stack), `app/modules/lifecycle/service.py`
     (the engine: one insert more in start, pause, resume and postpone under the drop lock) and
     `app/modules/live/interface.py` (a re-export); `DRY=1` picks **19 perf tests**: `test_b09d_flood` ×2,
@@ -72,15 +75,78 @@ eviction row; the owner said start it (4 Dec 2026). Summary:
 
 ## 4. Reviews
 
-(filled in below)
+Both read-only (no runs, by request), on `e2249b8`/`fe35ab6`. **No BLOCKER and no MAJOR.** Fixes on `fe35ab6` (contract)
+and `a7c510b` (concurrency); not re-read by a reviewer.
+
+**contract-keeper** (5 MINOR, 9 NIT). The contract says what is built and no more: the seven changes, the three reads
+= `drop_state`, the fallback, the admin process's missing feed, `/result` and `/winners` unnamed; the shape is
+unchanged with every description removed.
+- Fixed: MINOR 1 (the earlier list dropped "`startAt` after a postpone"; "for up to N seconds"), MINOR 2 (a prize's
+  end and a winner's handle named among what stays N, in the rule and the detail), MINOR 3 ("about a second after",
+  not "except after", which read backwards), MINOR 4 and 5 (CHANGELOG's frontend line: "usually about a second, up to
+  5 s" and their 10-minute cache; staging needs both the API and the worker process redeployed, F64 keeps 6 s until
+  then), NIT 1 (the parenthesis), NIT 2 ("down or behind": a leader handover, a backlog), NIT 3 (`RELAY_IDLE_MS`
+  capped at 500, tested), NIT 4 (no deployment fact in the contract), NIT 5 (the quote), NIT 6 (pins: what stays N;
+  `/result` and `/winners` claim nothing), NIT 7 (real test names in §2), NIT 8 (with concurrency NIT 3: the `drops`
+  row now goes first).
+- Left for /pm: NIT 9 (request 025's front matter is drop-frontend's to move: `accepted` now, `in-contract` on the
+  merge).
+
+**concurrency-clock** (4 MINOR, 9 NIT). What holds: every stamp is taken in the same synchronous step as the lookup
+that drops a stale entry, and only a read still current when it finishes stores or lands an entry (no await between
+the check and `_store`/`_land`); a waiter re-checks what it is handed; a stale flight is never joined; a read stamped
+after the counter moved sees the change (READ COMMITTED relay, the outbox row commits with the drop row, the route's
+snapshot taken after the stamp, no replica); `want_drops` before `start` and `on_up` only after confirmation; the
+extra insert keeps the lock order; bids and joins never write `drops`; rule 2 untouched; no slow assertion can pass
+by luck (frozen clock, "no `Age`").
+- Fixed: MINOR 1 (`_store`'s stale rule is defensive and unreachable through `__call__`: documented, tested
+  directly; the report's AC2 row corrected), MINOR 2 (the pre-start ask now asserts `drops` is recorded), MINOR 3
+  (tests for a takeover from before a change and a waiter's own stale read), MINOR 4 (the never-joins test can't hang:
+  100 loop turns, then `done()`), NIT 1 (a stale read releases its waiters before its own client's send), NIT 2 (the
+  waiters of a stale read re-gather: one read more, not one each; tested), NIT 3 (the `drops` row first in all six
+  changes), NIT 6 (`hearing` documented as diagnostic).
+- Left (§6): NIT 4 (one more round trip under the drop lock at the start: the owed perf run decides), NIT 5
+  (`RedisFeed.stop` swallows an outer cancel: the gateway's code), NIT 7 (`want_drops` leans on `RedisFeed` recording
+  a channel while down: pinned by a test, a `channels=` argument later), NIT 8 (the chaos test's "both gateways'
+  subscriptions" count now includes the API's), NIT 9 (Redis ACLs: the API needs SUBSCRIBE on `drops`).
 
 ## 5. Deviations from the plan
 
-(filled in below)
+- **The order of the rows** (plan §1 said "right after the transaction's existing `drop.<id>` row"): the `drops` row
+  now goes **before** it, in all six lifecycle changes (close and cancel moved too), so the eviction is published
+  before the socket event (both reviews).
+- **The waiters of a read from before a change** re-gather instead of each reading for itself (plan D3 said "read
+  for themselves"): concurrency NIT 2.
+- **`RELAY_IDLE_MS`** is capped at 500 (was 5000; nobody sets it): the contract's "about a second" leans on it
+  (contract NIT 3). `app/shared/config.py` is touched for that alone.
+- **Contract text** grew past plan §4: what stays N names a prize's end and a winner's handle; "about a second after"
+  replaces "except after"; "down or behind" replaces "an outage"; no deployment fact.
+- **Test names** differ from plan §3 in places: §2 gives the real ones. The plan's
+  `test_a_stale_entry_is_replaced_whatever_its_age` is `test_store_replaces_a_stale_entry_whatever_its_age` (direct).
+- **The engine tests** make their copies before the engine runs (no timing race to list in
+  `tests/meta/timed_in_verify.py`); the close test moves the deadline to now by SQL (setup), the close is the engine's.
 
 ## 6. Follow-ups
 
-(filled in below)
+1. **Owed (BACKLOG §3):** `make gate` and `make perf AB=main` (perf paths: §3). The perf run decides concurrency NIT 4
+   (fold the start's two outbox rows into one insert only if the start's drift moves).
+2. **drop-frontend (through /pm):** 0.13.38 answers request 025 (→ `accepted` now, `in-contract` on the merge); tell
+   them "usually about a second, up to 5 s", their 10-minute cache of a SCHEDULED drop is their call, keep applying
+   socket events' own fields, and the staging smoke keeps 6 s until both `drop-staging-api` and
+   `drop-staging-worker` run B31a. A prize's end and a winner's handle on the drop reads are theirs to ask.
+3. **Staging check after the redeploy** (BACKLOG row): with both processes on B31a, postpone a drop and read its
+   Detail anonymously within a second: new start, `postponedFromStartAt` set. Also B31's own staging check is still
+   open.
+4. **Optional, BACKLOG §4:**
+   - a prize's end (AWARDED → FULFILLED / FORFEITED) ends the drop copies: a `drops` row in the claims transaction
+     (ledger-money review) — only if drop-frontend asks (plan D6);
+   - `RedisFeed(channels=…)` or `want()`, so the API stops leaning on a down feed recording a channel (concurrency
+     NIT 7);
+   - `RedisFeed.stop` should not swallow an outer cancel (`self._task.cancel(); await asyncio.wait({self._task})`,
+     concurrency NIT 5);
+   - the chaos test counts the gateways' subscriptions by client name (concurrency NIT 8);
+   - B12b's Redis ACLs: the API's user needs SUBSCRIBE on `drops`; on NOPERM the feed retries (a warning a second)
+     and copies quietly fall back to N (concurrency NIT 9).
 
 ## 7. Board changes for the merge
 
