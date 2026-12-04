@@ -1101,7 +1101,9 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   render-staging.md). A hosted console's browser origin needs a backend change first (§4 No task yet,
   `ADMIN_CORS_ORIGINS`); staging tokens are minted by an operator; the free admin service may take a minute to wake,
   and the owner may keep it suspended between sessions (ask before testing against it). **Types and marks:**
-  descriptions only (CHANGELOG 0.13.39). /pm tells their PM at the merge — CHANGELOG 0.13.39 — before V14's plan
+  descriptions only (CHANGELOG 0.13.39). /pm told their PM at the merge (4 Dec 2026); they sync it together with
+  B21j's 0.13.40, and tell /pm before anyone tests against `drop-staging-admin` or a host needs
+  `ADMIN_CORS_ORIGINS` (no admin console work until the owner's design) — CHANGELOG 0.13.39 — before V14's plan
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
