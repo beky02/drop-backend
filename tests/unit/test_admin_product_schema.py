@@ -250,6 +250,9 @@ def test_the_postman_collection_matches_the_contract_and_holds_no_secret() -> No
     assert "eyJ" not in raw and "BEGIN" not in raw  # no token, no key
     variables = {v["key"]: v for v in json.loads(raw)["variable"]}
     assert variables["adminToken"]["value"] == "" and variables["adminToken"]["type"] == "secret"
+    # B28a: the admin service's own https URL (a placeholder for its Render page's), no tunnel, no plain http
+    assert variables["baseUrl"]["value"] == "https://drop-staging-admin.onrender.com"
+    assert "localhost" not in raw and "http://" not in raw
     items = {i["name"]: i["request"] for i in json.loads(raw)["item"]}
     product = json.loads(items["1. Add a product"]["body"]["raw"])
     product["images"] = [IMG]  # the example's placeholder host

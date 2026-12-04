@@ -2,6 +2,7 @@
 
     python -m tools.staging_drops product --name "Galaxy A17" --cost-etb 33000 --image https://…/a17.webp
     read -rs TOKEN && export TOKEN      # paste a token from `make staging-admin-token ROLE=OPS` on the laptop
+    export ADMIN_API_URL=https://<the admin service's host>   # drop-staging-admin's page on Render
     python -m tools.staging_drops drop --product <id from above> --start-in 20
     python -m tools.staging_drops list
 
@@ -9,8 +10,9 @@
   its credentials). B29's `POST /v1/admin/products` does the same through the admin API (from Postman: the
   runbook's "From Postman"). Staging only: it refuses unless `DROP_ENV` and the
   database's `deployment.env` are both `staging`. Prints the product's id.
-- `drop` creates a drop through the admin API on the worker's loopback (`127.0.0.1:8002`), so the
-  guardrails, the audit log and the idempotency keys apply as for any admin, then publishes it. Default terms
+- `drop` creates a drop through the admin API, so the guardrails, the audit log and the idempotency keys apply
+  as for any admin, then publishes it. B28a: the admin API is the `drop-staging-admin` web service, at the URL
+  in `ADMIN_API_URL` (its Render page; an https origin), no longer the worker's loopback. Default terms
   (`GET /config` `defaultDrop`: ETB 10 entry, the ETB 2–40 ladder, the five phases); `--start-in` minutes
   from now (at least 20: the server wants 15, B25a). Registration opens at once. The drop starts at its time
   however many joined (no funding gate since B25a). B26c (contract 0.13.36): each phase is sent with its
@@ -33,8 +35,10 @@ import uuid
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
+from urllib.parse import urlsplit
 
-ADMIN_API: Final = "http://127.0.0.1:8002"  # the worker's loopback admin surface (render_launch.ADMIN_PORT)
+ADMIN_URL_VAR: Final = "ADMIN_API_URL"  # B28a: the drop-staging-admin service's URL (its Render page)
+_LOOPBACK: Final = frozenset({"127.0.0.1", "localhost", "::1"})  # plain http only to these (tests and dev)
 MIN_START_IN: Final = 20  # minutes; the server refuses a start less than 15 minutes away (B25a)
 CONDITIONS: Final = ("NEW", "USED", "REFURBISHED")
 CATEGORIES: Final = ("PHONE", "TV", "APPLIANCE", "AIRTIME", "OTHER")
@@ -136,6 +140,30 @@ def _token(environ: Mapping[str, str]) -> str:
     return token
 
 
+def admin_url(environ: Mapping[str, str]) -> str:
+    """B28a: the admin API's origin from `ADMIN_API_URL`. The admin token goes there, so it must be https
+    (plain http to loopback only) and nothing but scheme, host and port: no user, path, query or fragment.
+    Refusals never repeat the value."""
+    hint = (
+        f"set {ADMIN_URL_VAR} to the admin service's URL from its Render page: "
+        f"export {ADMIN_URL_VAR}=https://drop-staging-admin.onrender.com (with Render's suffix, if any)"
+    )
+    raw = environ.get(ADMIN_URL_VAR, "").strip()
+    if not raw:
+        raise StagingError(hint)
+    try:
+        parts = urlsplit(raw)
+        parts.port  # noqa: B018 - raises ValueError on a malformed port
+    except ValueError:
+        raise StagingError(f"{ADMIN_URL_VAR} is not a URL; {hint}") from None
+    host = parts.hostname or ""
+    secure = parts.scheme == "https" or (parts.scheme == "http" and host in _LOOPBACK)
+    extra = parts.username or parts.password or parts.path not in ("", "/") or parts.query or parts.fragment
+    if not host or not secure or extra or "@" in parts.netloc:
+        raise StagingError(f"{ADMIN_URL_VAR} must be an https origin, nothing after the host; {hint}")
+    return f"{parts.scheme}://{parts.netloc}"
+
+
 def _check(resp: Any, what: str) -> Any:
     if resp.status_code >= 400:
         try:
@@ -197,16 +225,19 @@ def _drop(args: argparse.Namespace, environ: Mapping[str, str]) -> None:
     import httpx
 
     body = drop_body(uuid.UUID(args.product), start_in_min=args.start_in, now=datetime.now(UTC))
-    with httpx.Client(base_url=ADMIN_API, timeout=15) as client:
-        drop = create_and_publish(client, _token(environ), body)
+    token = _token(environ)
+    # 90 s: the free admin service takes about a minute to wake after 15 minutes idle
+    with httpx.Client(base_url=admin_url(environ), timeout=90) as client:
+        drop = create_and_publish(client, token, body)
     _say(f"drop {drop['id']} (code {drop.get('code')}) published: starts {body['startAt']} UTC")
 
 
 def _list(environ: Mapping[str, str]) -> None:
     import httpx
 
-    with httpx.Client(base_url=ADMIN_API, timeout=15) as client:
-        rows = list_drops(client, _token(environ))
+    token = _token(environ)
+    with httpx.Client(base_url=admin_url(environ), timeout=90) as client:
+        rows = list_drops(client, token)
     for row in rows:
         print(
             json.dumps({k: row.get(k) for k in ("id", "status", "productName", "startAt", "registeredCount")})

@@ -13,7 +13,14 @@ from app.core.schedule import MIN_START_LEAD_MS, PHASE_KINDS, validate_phase_kin
 from app.modules.admin.schemas import AdminDropCreateIn
 from app.modules.drops import service as drops
 from tools import staging_drops
-from tools.staging_drops import StagingError, create_and_publish, drop_body, list_drops, product_row
+from tools.staging_drops import (
+    StagingError,
+    admin_url,
+    create_and_publish,
+    drop_body,
+    list_drops,
+    product_row,
+)
 
 NOW = datetime(2026, 12, 2, 9, 0, tzinfo=UTC)
 PRODUCT = uuid.UUID("0190a5d0-0000-7000-8000-0000000000a1")
@@ -136,3 +143,54 @@ def test_refuses_outside_staging_and_without_a_token(
     monkeypatch.delenv("TOKEN", raising=False)
     assert staging_drops.main(["drop", "--product", str(PRODUCT)]) == 1
     assert "read -rs TOKEN" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("raw", "origin"),
+    [
+        ("https://drop-staging-admin.onrender.com", "https://drop-staging-admin.onrender.com"),
+        ("https://drop-staging-admin-x1y2.onrender.com/", "https://drop-staging-admin-x1y2.onrender.com"),
+        ("  https://admin.example:8443 ", "https://admin.example:8443"),
+        ("http://127.0.0.1:8002", "http://127.0.0.1:8002"),  # dev and tests only
+        ("http://localhost:8002", "http://localhost:8002"),
+    ],
+)
+def test_the_admin_url_is_an_https_origin(raw: str, origin: str) -> None:
+    """B28a (plan D2): the admin API is the drop-staging-admin web service, not the worker's loopback."""
+    assert admin_url({"ADMIN_API_URL": raw}) == origin
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "drop-staging-admin.onrender.com",
+        "http://drop-staging-admin.onrender.com",  # the token in the clear
+        "https://drop-staging-admin.onrender.com/v1/admin",
+        "https://drop-staging-admin.onrender.com?x=1",
+        "https://drop-staging-admin.onrender.com#x",
+        "https://user:secret-pw@drop-staging-admin.onrender.com",
+        "https://evil.example@drop-staging-admin.onrender.com",
+        "https://drop-staging-admin.onrender.com:99999",
+        "ftp://drop-staging-admin.onrender.com",
+        "https://",
+    ],
+)
+def test_the_admin_url_is_refused_without_echoing_it(raw: str) -> None:
+    with pytest.raises(StagingError, match="ADMIN_API_URL") as caught:
+        admin_url({"ADMIN_API_URL": raw})
+    assert "secret-pw" not in str(caught.value) and "evil.example" not in str(caught.value)
+    assert "Render page" in str(caught.value)
+
+
+def test_drop_and_list_need_the_admin_url(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With a token but no ADMIN_API_URL, `drop` and `list` say what to set, before any request."""
+    monkeypatch.setenv("DROP_ENV", "staging")
+    monkeypatch.setenv("TOKEN", TOKEN)
+    monkeypatch.delenv("ADMIN_API_URL", raising=False)
+    for argv in (["list"], ["drop", "--product", str(PRODUCT)]):
+        assert staging_drops.main(argv) == 1
+        err = capsys.readouterr().err
+        assert "export ADMIN_API_URL=https://" in err and TOKEN not in err

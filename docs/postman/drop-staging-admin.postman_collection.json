@@ -1,7 +1,7 @@
 {
   "info": {
     "name": "DROP staging admin (B29)",
-    "description": "The admin API on the Render staging worker's loopback, through an SSH tunnel (docs/runbooks/render-staging.md, From Postman). Holds no token or key: keep the token from `make -s staging-admin-token ROLE=OPS TTL=900` in Postman's Vault, or in adminToken's current value only.",
+    "description": "The staging admin API at its own URL, the drop-staging-admin web service on Render (B28a; docs/runbooks/render-staging.md, From Postman). Set baseUrl to the URL on that service's Render page (Render may add a suffix to the name); no tunnel. Holds no token or key: keep the token from `make -s staging-admin-token ROLE=OPS TTL=900` in Postman's Vault, or in adminToken's current value only. The token is the only guard in front of these routes: never share it, a workspace with it, or an export holding it.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -17,7 +17,7 @@
   "variable": [
     {
       "key": "baseUrl",
-      "value": "http://localhost:8002"
+      "value": "https://drop-staging-admin.onrender.com"
     },
     {
       "key": "adminToken",

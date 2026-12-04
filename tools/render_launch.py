@@ -1,13 +1,16 @@
 """Render staging (B28): how each Render service starts. `python -m tools.render_launch <what>` (render.yaml).
 
-- `api`, `gateway`: build the database URLs (plan D6), wait while the database is behind this code (D3), then
-  become uvicorn on Render's `PORT`, with the flags `infra/README.md` gives (no proxy headers: the app reads
-  `X-Forwarded-For` itself through `TRUSTED_PROXY_IPS`; no access log: it would print `?ticket=`).
+- `api`, `admin`, `gateway`: build the database URLs (plan D6), wait while the database is behind this code
+  (D3), then become uvicorn on Render's `PORT`, with the flags `infra/README.md` gives (no proxy headers: the
+  app reads `X-Forwarded-For` itself through `TRUSTED_PROXY_IPS`; no access log: it would print `?ticket=`).
+  `api` serves `API_SURFACE=public` and `admin` serves `API_SURFACE=admin` with no CORS origins, whatever
+  Render's environment says (B28a: the admin surface is a public web service of its own on staging, by the
+  owner's decision of 4 Dec 2026; the admin token is its only guard).
 - `worker`: re-execs itself as `supervise` with the composed environment only (so the migrator's credentials
-  aren't in PID 1's environment), one small supervisor (D1, D2) for the engine, the arq worker and the admin
-  surface on `127.0.0.1:8002` (`API_SURFACE=admin`, reached only through the owner's Render SSH or Shell).
-  SIGTERM and SIGINT go to every child; when one child exits, the rest are stopped and the supervisor exits 1,
-  so Render restarts the instance (an engine gone while arq runs would leave drops unclosed).
+  aren't in PID 1's environment), one small supervisor (D1) for the engine and the arq worker (B28a: the admin
+  surface left it for its own web service). SIGTERM and SIGINT go to every child; when the engine exits, the
+  rest are stopped and the supervisor exits 1, so Render restarts the instance (an engine gone while arq runs
+  would leave drops unclosed).
 - `predeploy`: the worker's pre-deploy (D3): `drop_app` and `drop_readonly` as the database's owner, the
   between-drops stop, `alembic upgrade head`, then the schema mark the web services wait for.
 - `flag on|off <KEY> --note <why>`: the staging paid flag (D8), as the migrator, from the worker's Shell.
@@ -33,10 +36,8 @@ from types import FrameType
 from typing import Final
 from urllib.parse import quote, urlsplit
 
-ADMIN_HOST: Final = (
-    "127.0.0.1"  # loopback: workers get no network traffic, and this isn't even the private net
-)
-ADMIN_PORT: Final = 8002
+# B28a: the surface each web command serves, pinned here so no environment can move it (ADR-017: never `all`)
+SURFACES: Final = {"api": "public", "admin": "admin"}
 DEFAULT_PORT: Final = "10000"  # Render's default `PORT` for web services
 SCHEMA_WAIT_S: Final = 300.0  # the API and the gateway wait this long for the worker's pre-deploy, then fail
 SCHEMA_POLL_S: Final = 5.0
@@ -240,6 +241,27 @@ def api_command(port: str) -> list[str]:
     return [*_uvicorn("app.entrypoints.api:app", everywhere, port), "--no-access-log"]
 
 
+def admin_command(port: str) -> list[str]:
+    """B28a: the admin surface's web service, with the API's flags (the same app; `surface_env` pins the
+    surface)."""
+    return api_command(port)
+
+
+def surface_env(env: Mapping[str, str], what: str, *, say: Log = log) -> dict[str, str]:
+    """B28a: `env` with the surface the web command `what` serves (`SURFACES`), whatever Render gave it. The
+    admin surface also gets no CORS origins: the mini-app's origin must not reach admin routes, and the admin
+    UI has no host yet (V14 adds its origin here, from a setting of the admin service's own). A Render value
+    that differs is named in the log, so a Blueprint mistake shows."""
+    surface = SURFACES[what]
+    given = env.get("API_SURFACE")
+    if given is not None and given != surface:
+        say(f"API_SURFACE={given!r} from Render ignored: `{what}` serves {surface!r}")
+    pinned = {**env, "API_SURFACE": surface}
+    if surface == "admin":
+        pinned["CORS_ORIGINS"] = ""
+    return pinned
+
+
 def gateway_command(port: str) -> list[str]:
     # infra/README.md "Live gateway": no deflate (CPU per socket), the protocol's 4096-byte limit
     return [
@@ -261,18 +283,13 @@ class Child:
 
 
 def worker_children(env: Mapping[str, str]) -> list[Child]:
-    """The worker's three processes (plan D1, D2), from an environment `compose_env` built. The engine is the
-    essential one: drops close only while it runs."""
+    """The worker's two processes (plan D1), from an environment `compose_env` built. The engine is the
+    essential one: drops close only while it runs. B28a: the admin surface is no longer a child here (its own
+    web service, `admin`)."""
     env = dict(env)
-    admin_env = {**env, "API_SURFACE": "admin", "CORS_ORIGINS": ""}  # the console's origin isn't known yet
     return [
         Child("engine", [sys.executable, "-m", "app.entrypoints.engine"], env, essential=True),
         Child("arq", [sys.executable, "-m", "arq", "app.entrypoints.worker.WorkerSettings"], env),
-        Child(
-            "admin",
-            [*_uvicorn("app.entrypoints.api:app", ADMIN_HOST, str(ADMIN_PORT)), "--no-access-log"],
-            admin_env,
-        ),
     ]
 
 
@@ -561,7 +578,7 @@ def _exec(argv: list[str], env: dict[str, str]) -> None:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     sub = parser.add_subparsers(dest="what", required=True)
-    for name in ("api", "gateway", "worker", "predeploy"):
+    for name in ("api", "admin", "gateway", "worker", "predeploy"):
         sub.add_parser(name)
     sub.add_parser("supervise", help="internal: what `worker` becomes")
     flag = sub.add_parser("flag", help="switch a staging flag as the migrator (plan D8)")
@@ -574,12 +591,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         require_staging(environ)
-        if args.what == "api":
+        if args.what in SURFACES:  # `api` (public) and `admin` (B28a): one image, one surface each
             port = render_port(environ)
             check_key_files(environ)
-            env = compose_env(environ)
+            env = surface_env(compose_env(environ), args.what)
             wait_for_schema(app_dsn(environ))
-            _exec(api_command(port), env)
+            _exec(api_command(port) if args.what == "api" else admin_command(port), env)
         elif args.what == "gateway":
             port = render_port(environ)
             check_live_ws_url(environ)
