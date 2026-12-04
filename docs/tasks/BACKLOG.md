@@ -2486,7 +2486,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   which must not hold `startAt`, `postponedFromStartAt` or `status` past the socket's `postponed` and lifecycle
   events — B31 follow-up, drop-frontend's F64 smoke — their request 025 arrived 3 Dec 2026 (`../drop-frontend/docs/contract-requests/025-shared-copy-dropped-on-admin-change.md`:
   `requested_by: F64`, proposed, against 0.13.35; one sentence in the Cache-Control rule's shared-reads paragraph,
-  no schema change; their smoke reads past the shared age meanwhile) — B31a (spec to write; the pick after B16g)
+  no schema change; their smoke reads past the shared age meanwhile) — [B31a](B31a/spec.md) (spec 4 Dec 2026; started that day)
 - [ ] `tests/concurrency/test_join_live_races.py::_join_paused_after_its_lock`'s stand-in `paused(conn, user_id,
   now)` (line 187) lacks the `safer_play` keyword the join passes to `assert_can_play` since B20c (`60f6058`,
   `registrations/service.py:299`), so `test_live_join_holds_the_drop_exclusively` and

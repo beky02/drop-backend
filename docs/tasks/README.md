@@ -24,15 +24,14 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 3 Dec 2026, main `7f66344` (contract 0.13.37, migration head 0024; 0025 kept for B12e). M1 built: the owner's
+Updated 4 Dec 2026, main `a998ca8` (contract 0.13.37, migration head 0024; 0025 kept for B12e). M1 built: the owner's
 AfroMessage test send left (B16b: am, om, a Safaricom number). M2: B26c merged; V14 / F11 builds on it. M3: B23f (the
 photo). B16g merged: a lost refresh answer gets one retry within 30 s (drop-frontend's F63 follow-up builds on it).
 B12c and B12d part A merged (invariants); the rest is B12e–B12h and [B12i](B12i/spec.md). Staging: live on Render
 since 1 Dec (B28); B25a, B30, B31, 0024, B26c, B12c, B12d and B16g wait for one redeploy. Before paid production:
 B20e (top-ups), P5, KYC.
 
-- **In flight:** none (B12d part A merged `9a8326f`, B16g merged `7f66344`, 3 Dec 2026).
-- **Next:** B31a (spec to write, from drop-frontend's request 025) — an admin's change to a drop evicts the API's shared
+- **In flight:** [B31a](B31a/spec.md) (started 4 Dec 2026, own session) — an admin's change to a drop evicts the API's shared
   copies of it (M assumed, ~2 h + gates; patch 0.13.38; `api.py`, `shared_reads.py`: `make perf AB=main`). L if some
   of the seven changes write no outbox event today (not checked). drop-frontend's open request; their smoke reads past
   the 5 s meanwhile.
