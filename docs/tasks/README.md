@@ -29,7 +29,8 @@ AfroMessage test send left (B16b: am, om, a Safaricom number). M2: B26c merged; 
 photo). B28a merged: staging's admin API gets its own public URL (`drop-staging-admin`; the admin token is the only
 lock; production unchanged). B31a merged (drop-frontend's 025). B12c and B12d part A merged (invariants); the rest is
 B12e–B12h and [B12i](B12i/spec.md). Staging: live on Render since 1 Dec (B28); B25a, B30, B31, 0024, B26c, B12c,
-B12d, B16g, B31a and B28a wait for one redeploy. Before paid production: B20e (top-ups), P5, KYC.
+B12d, B16g, B31a and B28a: redeployed 4 Dec 2026 by the owner (the admin API at its own URL works; B31's
+headers seen; B31a's postpone check and the invariants run not done yet). Before paid production: B20e (top-ups), P5, KYC.
 
 - **In flight:** none
 - **Next:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks, B12d's part B (S–M, ~1–1.5 h + `make

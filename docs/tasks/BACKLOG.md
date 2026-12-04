@@ -1683,7 +1683,10 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   connection per public API process (Render Key Value's connection limit not checked, plan §7). render-staging.md
   has no B31a note (assumed none needed). Then drop-frontend's F64 smoke can drop its 6 s wait (§2) — B31a report
   §6 item 3 — closes at the owner's check
-- [ ] **B28a, at its staging deploy** (contract 0.13.39, no migration; in the one push with the pending B29 + B25a +
+- [x] **B28a, at its staging deploy** (**done 4 Dec 2026:** the owner redeployed staging and reports every admin API
+  call works at `drop-staging-admin`'s URL; a drop made and published through it, SCHEDULED for 19:15Z; /pm saw the
+  public API answer B31's shared reads (`s-maxage=5`, `cf-cache-status: DYNAMIC`, `age` on a cached read) and the
+  gateway's `/livez` 200; remove at the next close) (contract 0.13.39, no migration; in the one push with the pending B29 + B25a +
   B30 + B31 + B25d + B26c + B12c + B12d + B16g + B31a redeploy; render-staging.md's B28a note): the Blueprint sync
   creates `drop-staging-admin` (free) and links both groups. Checked only there (plan risks, assumed): the private
   group's secret files reach the new service (if its log says `secret files missing`, link it on the group's page
