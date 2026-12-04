@@ -645,8 +645,10 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   requests. Known gaps to weigh then: no admin read of one drop's live state (no `GET /admin/drops/{id}`, and the
   gateway takes only a player's session, so a console can't watch a live drop it may pause; drop-frontend's PM);
   draft edit or delete, product edit, a user detail page or suspend, a player exclusion route, an audit-log view;
-  for a hosted console, an admin sign-in (no identity proxy, ADR-010) and a reachable admin address (on Render the
-  admin surface is the worker's loopback) — /pm's admin status check, 3 Dec 2026 — before V14's plan
+  for a hosted console, an admin sign-in (no identity proxy, ADR-010; staging tokens are signed on the laptop) and
+  the console's origin on the admin service (`ADMIN_CORS_ORIGINS`, §4 No task yet). The reachable admin address is
+  answered for staging: `drop-staging-admin`'s own https URL (B28a, merged `4817d9b`, 4 Dec 2026; the token the
+  only check) — /pm's admin status check, 3 Dec 2026 — before V14's plan
 - [ ] The owner: the real call-desk number for staging's `SUPPORT_PHONE` and `SUPPORT_CALLS_FROM` (render.yaml's
   OWNER line; `/config` shows the placeholder `+251900000000`, and the claim screen tells winners "Calls come
   from +251900000000"), and `SUPPORT_CHAT_URL` if there is a chat — drop-frontend's staging findings, 3 Dec
@@ -1092,21 +1094,14 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   B23f 1 stay). **Deploy:** none on their side; until every API runs 0.13.37 (staging: after the next redeploy) a
   retry answers 401, as today. Told 3 Dec 2026 (their PM noted it word for word; built with their 0.13.36 sync
   after the merge) — B16g report §6 item 2, CHANGELOG 0.13.37 — before F63's follow-up ships
-- [x] drop-frontend syncs contract 0.13.38 (synced by their F71, 4 Dec 2026: contracts match at 0.13.38; remove at the next close) (B31a, merged `5810133`, after B16g's 0.13.37; a patch, descriptions
-  only). Their request 025 is `in-contract` (their `0a93f6eb`, 4 Dec 2026); F71 syncs 0.13.38 on lane A after
-  F66b, which brings a non-final drop's read down to 60 s in the app and drops it on `postponed`, `started`,
-  `closed` and `cancelled`; F71 lets the event's own fields win over a stale re-read (their PM, 4 Dec 2026). The front matter is theirs to
-  move (contract-keeper NIT 9). **Mini-app:** nothing to build; keep applying a socket event's own fields. An
-  admin's or the engine's change (publish, postpone, cancel, pause, resume, start, close) ends the server's shared
-  copies of the detail, by-code and every list page within about a second. The end is sent just before the drop's
-  socket event, so a re-read on the event is fresh in the common case. The bound is "usually about a second, up to
-  5 s": while the server can't hear changes, a Detail can still get a copy up to 5 s old and keep it for the app's
-  10 minutes (whether a SCHEDULED drop's answer lives that long is their call). Still up to N: counts, a LIVE
-  drop's `deadlineAt`, a `joinOpen` that turns with time, a prize's end and a winner's handle (the last two are
-  theirs to ask: §4 No task yet). **Types and marks:** doc comments only on the three drop reads (CHANGELOG
-  0.13.38: descriptions only). **Staging:** F64's smoke keeps reading past the shared age (6 s) until both
-  `drop-staging-api` and `drop-staging-worker` run B31a (§3's staging row). /pm tells their PM at the merge —
-  B31a report §6 item 2, CHANGELOG 0.13.38 — before F64's smoke drops its 6 s wait
+- [ ] drop-frontend syncs contract 0.13.39 (B28a, merged `4817d9b`, after B31a's 0.13.38; a patch, descriptions
+  only; no request answered). **Mini-app:** nothing (it never calls admin endpoints). **Admin (V14):** on staging
+  the admin endpoints have a public https address of their own (no VPN, allowlist or ingress; the admin token is
+  the only check, so no allowlist 403 there); the contract names no host (staging's is `drop-staging-admin`'s URL,
+  render-staging.md). A hosted console's browser origin needs a backend change first (§4 No task yet,
+  `ADMIN_CORS_ORIGINS`); staging tokens are minted by an operator; the free admin service may take a minute to wake,
+  and the owner may keep it suspended between sessions (ask before testing against it). **Types and marks:**
+  descriptions only (CHANGELOG 0.13.39). /pm tells their PM at the merge — CHANGELOG 0.13.39 — before V14's plan
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -1662,10 +1657,12 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] **B26c, at its staging deploy** (contract 0.13.36, no migration), in the one push with the pending B29 + B25a +
   B30 + B31 + B25d redeploy: (1) `tools/staging_drops.py` ships with the server (plan D9). Main's tool sends phase
   kinds, which staging before 0.13.36 refuses (422), so create test drops only after the redeploy (its
-  `--min-registrations` flag is gone); (2) re-import `docs/postman/drop-staging-admin.postman_collection.json` (a
-  saved old create answers 422); (3) a staging DRAFT of 6–8 phases or with a reset over an hour can't be published
-  (422 `guardrail.phases_length` / `guardrail.reset_too_long`): create it again; (4) then §4 No task yet's
-  6–8-phase query — B26c report §6 items 1–2, render-staging.md's B26c notes — closes at the owner's redeploy
+  `--min-registrations` flag is gone; since B28a its `drop` and `list` call the admin service: `export
+  ADMIN_API_URL=<admin URL>` first); (2) re-import `docs/postman/drop-staging-admin.postman_collection.json` (a
+  saved old create answers 422; since B28a set its `baseUrl` to the admin service's URL, no tunnel); (3) a staging
+  DRAFT of 6–8 phases or with a reset over an hour can't be published (422 `guardrail.phases_length` /
+  `guardrail.reset_too_long`): create it again; (4) then §4 No task yet's 6–8-phase query — B26c report §6 items
+  1–2, render-staging.md's B26c and B28a notes — closes at the owner's redeploy
 - [ ] **B12c, after its staging deploy** (no migration, no contract change; in the one push with the pending B29 +
   B25a + B30 + B31 + B25d + B26c redeploy): run the invariants once on staging before the first nightly run. Old
   rows may raise the new kinds (`spend_counter_mismatch`, `deadline_not_last_bid`) or the tightened
@@ -1673,16 +1670,27 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   bug by itself. render-staging.md has no invariants step (assumed: `make invariants` from the worker's Shell) —
   B12c report §6 item 1 — closes at the owner's redeploy
 - [ ] **B31a, at its staging deploy** (contract 0.13.38, no migration; in the one push with the pending B29 + B25a +
-  B30 + B31 + B25d + B26c + B12c + B12d + B16g redeploy): both `drop-staging-api` (the subscription) and
-  `drop-staging-worker` (the admin surface and the engine, which write the four new `drops` rows) must run it, in
-  either order (assumed: nothing old reads the new types, and the notifications worker ignores them). After both,
-  and after B31's curl check: read a SCHEDULED test drop's Detail anonymously (`GET /v1/drops/{id}`, no token) so a
-  copy is held, postpone the drop from the admin surface, and read it again anonymously within a second. Expect
-  the new `startAt`, `postponedFromStartAt` set and no `age` header. A stale answer means the API's subscription
-  isn't up: look for the `live_feed_*` lines in the API's log. One more Redis connection per public API process
-  (Render Key Value's connection limit not checked, plan §7). render-staging.md has no B31a note (assumed none
-  needed). Then drop-frontend's F64 smoke can drop its 6 s wait (§2) — B31a report §6 item 3 — closes at the
-  owner's check
+  B30 + B31 + B25d + B26c + B12c + B12d + B16g + B28a redeploy): `drop-staging-api` (the subscription),
+  `drop-staging-worker` (the engine: the start row) and, since B28a, `drop-staging-admin` (the admin surface: the
+  pause, resume and postpone rows; created at this push's Blueprint sync, so it runs B31a from its first deploy)
+  must run it, in any order (assumed: nothing old reads the new types, and the notifications worker ignores them).
+  After all three, and after B31's curl check: read a SCHEDULED test drop's Detail anonymously (`GET
+  /v1/drops/{id}`, no token) so a copy is held, postpone the drop at the admin URL (Postman, B28a), and read it again
+  anonymously within a second. Expect the new `startAt`, `postponedFromStartAt` set and no `age` header. A stale
+  answer means the API's subscription isn't up: look for the `live_feed_*` lines in the API's log. One more Redis
+  connection per public API process (Render Key Value's connection limit not checked, plan §7). render-staging.md
+  has no B31a note (assumed none needed). Then drop-frontend's F64 smoke can drop its 6 s wait (§2) — B31a report
+  §6 item 3 — closes at the owner's check
+- [ ] **B28a, at its staging deploy** (contract 0.13.39, no migration; in the one push with the pending B29 + B25a +
+  B30 + B31 + B25d + B26c + B12c + B12d + B16g + B31a redeploy; render-staging.md's B28a note): the Blueprint sync
+  creates `drop-staging-admin` (free) and links both groups. Checked only there (plan risks, assumed): the private
+  group's secret files reach the new service (if its log says `secret files missing`, link it on the group's page
+  and deploy it again); Render's name suffix (copy the URL from the service's page, never typed from memory: the
+  plain name may be a stranger's). Then `curl -s <admin URL>/healthz`, Postman re-imported with `baseUrl` set to
+  that URL (until then its guard stops every request), and the owner's first admin call with a token from
+  `make -s staging-admin-token`, no tunnel: create a product and a drop (closes B28a criterion 4). The worker's
+  redeploy in the same push ends its loopback admin child (an old worker's child is harmless: loopback only) —
+  B28a report §2 AC4, §6 item 3 — closes at the owner's first call, before V14 uses the address
 - [ ] **B28** (merged `40fe5cd`): `make gate` owed at the owner's word. DRY=1 on `5651442` picked 3 of 181 slow files
   (14 tests), no perf path; since then `test_otp_api.py` and the auth importers joined the selection. Command:
   `make gate DIFF=40fe5cd^1..40fe5cd`, or extend the quiet slot to `make gate DIFF=c6e974d..40fe5cd`. AC power, alone —
@@ -1807,14 +1815,24 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   it runs every perf test, as B31's row says). A neutral result closes this row and B31's; otherwise
   `make perf AB=5810133^1` isolates B31a. AC power, `make dev` stopped, alone, after the gate — B31a report §3,
   §6 item 1 — before the demo
+- [ ] **B28a** (merged `4817d9b`): `make gate` owed at the owner's word (27 Nov 2026). DRY=1 on `6f8762b`: 30 of
+  190 slow files, 223 of 3,076 slow tests (27 contract files through `contracts/openapi.yaml` and the CHANGELOG,
+  `tests/integration/test_render_predeploy.py` through `tools/render_launch.py` / `tools/staging_drops.py`, 2 meta
+  files); no perf path (no `app/` change), no migration. Ran instead: `make check` on the final tree (5,054
+  passed, 1 skipped), the task's files (278 passed), `test_render_predeploy.py` (10 passed), `make openapi` drift OK, the
+  fast contract tests green. Command: `make gate DIFF=4817d9b^1..4817d9b`, or extend the quiet slot to
+  `make gate DIFF=c6e974d..4817d9b` (EXTRA= the 7 fixture files). AC power, alone — B28a report §3 — before the demo
 - [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
   checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
-  Render's database user (if the pre-deploy stops, stop and ask); `ssh -L` into the worker (the dashboard Shell
-  is the fallback); the plan names; PID 1's environment — B28 report §6 — before drop-frontend's hosted smoke and
-  the hosted phone demo
+  Render's database user (if the pre-deploy stops, stop and ask); the admin API at `drop-staging-admin`'s URL (B28a
+  replaced the `ssh -L` tunnel: the smoke checklist's admin item; the SSH key is optional now); the plan names;
+  PID 1's environment — B28 report §6 — before drop-frontend's hosted smoke and the hosted phone demo
 - [ ] **B28, free → paid** (render-staging.md "From free to paid"): `drop-staging-db` → `0.1c-256mb` before day
   30 after creation (after that it is unreachable, and 14 days later deleted); api and gateway → `0.5c-512mb` and
-  kv → `256mb` before a demo
+  kv → `256mb` before a demo; `drop-staging-admin` (B28a, free) → `0.5c-512mb` ($7/month) only if its wake (about
+  a minute after 15 min idle) gets in the way, or if scanners keep it awake and use up the workspace's 750 free
+  instance hours (Render then suspends the free services for the rest of the month; suspending the admin service
+  between sessions avoids both)
 - [x] **Ran 28 Nov 2026 inside `AB=abbbabd` (the block above): neutral.** B19a: `make perf AB=main`, **owed at the owner's word** ("We will make any make runs, let move to other
   processes", 27 Nov 2026, relayed by /pm): B19a merged without it (`d337806`). All 18 perf tests (0015 on `drops`,
   a bid-transaction table; ~15–20 min + up to 3 min settle), on AC power, alone on the machine, run on `main` with
@@ -2155,6 +2173,27 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   NOPERM and retries with a warning each second, and the copies fall back to N (5 s) with no other sign. Grant
   it, and add a test or a check that the API's user can subscribe — B31a concurrency-clock NIT 9, report §6 item 4
   — B12b, with its Redis ACLs
+- [ ] Optional: an IP allowlist for the staging admin service (`drop-staging-admin`, B28a). Unforgeable: Render's
+  inbound IP rules for web services (at Render's edge, IPv4 CIDRs, the Blueprint's `ipAllowList` on the service),
+  but only on a Scale or Enterprise workspace (render.com/docs/inbound-ip-rules; not this workspace's plan).
+  Otherwise a setting, off by default, checked in the admin token dependency (not the HTTP stack, so no perf path),
+  answering 403 `FORBIDDEN`, only after the `CF-Connecting-IP` row above (until then a caller through a Cloudflare
+  Worker picks the address). Either way a contract patch (0.13.39 says staging has no allowlist 403); the owner's
+  address changes on mobile networks — B28a plan D5, report §6 item 1 — if the admin URL is misused, or before
+  anyone outside the team holds a staging admin token
+- [ ] Admin-call logging (staging's admin API is public since B28a): every laptop token carries the same `sub`
+  (`tools/staging_admin_token.py` `STAGING_OWNER_ID`), `jti` is required but never logged, and there is no access
+  log, so after a leak the owner can't tell another's admin calls from their own. Log `admin_call` (`jti`, `sub`,
+  role, route template, request id) on each accepted admin request and a rate-capped `admin_token_rejected` (a
+  coarse reason, never the token); optionally `jti` in `audit_log`'s data. With it, the "only through the admin
+  ingress" wording in `app/modules/auth/admin.py`'s docstring and `app/shared/config.py:162` (production only since
+  B28a) — B28a security-privacy m3 and n3, contract-keeper NIT 6, report §6 item 5 — before anyone outside the team
+  holds a staging admin token
+- [ ] The staging admin service holds two private keys it never uses (`jwt_es256.pem`, signing players' tokens, and
+  `telebirr_merchant_private.pem`): secret files belong to `drop-staging-private`, and `check_key_files` requires
+  all five. Per-command key lists in `tools/render_launch.py`, a verify-only user key on the admin surface in
+  `build_resources`, the two private keys in a third group linked to the API and the worker only. Small: the public
+  API holds both already — B28a security-privacy m4, report §6 item 6 — with the next render.yaml change
 
 ### B12i (B12d's part B, and its report §6 item 1)
 
@@ -2297,6 +2336,21 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] drop-frontend's V14 admin console reads `/config` from the public address (the contract says so); serving it
   on the admin surface too would change ADR-017's "admin serves `/admin/*` only" — B18 report Follow-ups — the owner's
   call, with V14
+- [ ] The admin UI's browser origin on staging (V14, once it has a host): an `ADMIN_CORS_ORIGINS` value on
+  `drop-staging-admin` that the launcher's `admin` command passes as `CORS_ORIGINS` (`tools/render_launch.py`
+  `surface_env` pins `""` today), checked by Settings' staging guards (https, no wildcard); a few lines and a test
+  in `tests/unit/test_render_launch.py`; no contract change (CHANGELOG 0.13.39) — B28a plan D6, report §6 item 2 —
+  the backend side of V14's first hosted-console task (§2's V14 row)
+- [ ] The contract's ingress paragraph (`contracts/openapi.yaml`, "The ingress in front of the API answers some
+  requests itself") describes production's nginx: staging's public address on Render has none (no 16 KiB 413, no
+  encoded-path 400, no per-address 429), which the contract never said; B28a labelled only the admin ingress's
+  answers "production". Label the whole paragraph production-only (descriptions only) — B28a contract-keeper
+  MINOR 2, report §6 item 7 — in the next contract patch
+- [ ] Optional: `ADMIN_API_URL` as an OWNER line in render.yaml's `drop-staging` group, with `render_launch admin`
+  refusing a value naming another `.onrender.com` host than its own `RENDER_EXTERNAL_URL` (as `check_live_ws_url`
+  does for the gateway), so `tools/staging_drops.py` reads a checked value with no `export` in the Shell. Not taken
+  in B28a: one more owner step that fails the first deploy when Render suffixes the name, and Postman still needs
+  the URL typed — B28a security-privacy M1 option 2, report §6 item 8 — if the Shell's `export` trips the owner
 - [ ] **B13c:** the timing scan's blind spots: `asyncio.sleep` used to let something happen (88 calls), sleep-paced
   polls, and server-side bounds (the join's 50 ms `statement_timeout`, `/winners`' 2 s `statement_timeout` (B23a),
   the 2 s `lock_timeout`, rate-limit windows, in-flight caps, the rigs' Redis timeouts) aren't scanned; start at the
@@ -2548,18 +2602,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   refuses an old DRAFT of 6–8. If none was published, a later patch may narrow `kind` to non-null, with
   drop-frontend told — B26c plan D4, report §6 item 2 — the query: the owner, any staging session after the
   redeploy, before launch; the patch: with the next contract change to `Phase`
-- [x] Evict a drop's shared copies when it changes (drop-frontend's ask, 3 Dec 2026; their formal request follows
-  with F64): on publish, postpone, cancel, pause, resume, start and close, drop `/drops/{id}`, `/drops/by-code/{code}`
-  and the list keys from B31's `SharedReadCache`. The cache lives in each API process, while admin commands run on
-  the admin surface (the worker on Render) and start and close in the engine, so eviction has to cross processes:
-  the API subscribes to the outbox relay's `drop:<id>` events in Redis (or a `drops:changed` channel), and indexes
-  its entries by drop id (by-code included). S–M, `api.py` and `shared_reads.py` (a perf path). Until then the
-  contract's ≤ N s holds; the bigger staleness is the client's own 10-minute cache of a drop's "static" part,
-  which must not hold `startAt`, `postponedFromStartAt` or `status` past the socket's `postponed` and lifecycle
-  events — B31 follow-up, drop-frontend's F64 smoke — their request 025 arrived 3 Dec 2026 (`../drop-frontend/docs/contract-requests/025-shared-copy-dropped-on-admin-change.md`:
-  `requested_by: F64`, proposed, against 0.13.35; one sentence in the Cache-Control rule's shared-reads paragraph,
-  no schema change; their smoke reads past the shared age meanwhile) — **B31a** (merged `5810133`, 4 Dec 2026, contract 0.13.38; built on the `drops` channel, ending every
-  drop-state copy of the process rather than indexing by drop id: plan D1, D2)
 - [ ] Optional: a prize's end (AWARDED → FULFILLED / FORFEITED, `drops/repo.py` `_MARK_CLAIM_ENDED`, the claim
   flow) ends the drop copies too: a `drops` row (`{type, dropId}`) in the claims transaction, so the detail and the
   results list follow within about a second (today up to 5 s; `/result` 30). The claims transaction puts

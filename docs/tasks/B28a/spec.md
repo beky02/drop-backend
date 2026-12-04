@@ -6,6 +6,15 @@ public URL?". /pm told them the cost first: with no VPN, IP allowlist or TOTP pr
 between the internet and the admin routes. This removes a protection B28 kept on purpose (B28 plan D2,
 `test_no_public_admin_surface`). The owner's word covers that removal for **staging only**. Production keeps the
 admin ingress and the TOTP identity proxy (ADR-010, ADR-017, TDD §8.2).
+Done: merged into main `4817d9b` (4 Dec 2026). Staging serves the admin API at its own public https URL: a fourth
+Render web service, `drop-staging-admin` (free; `0.5c-512mb` named beside it), `API_SURFACE=admin`, the admin token
+the only check. The launcher's `admin` command serves on `PORT` and pins each web command's surface (`api` →
+public, `admin` → admin with no CORS, every spelling); the worker runs the engine and arq only (its loopback admin
+child is gone); `tools/staging_drops.py drop|list` take `ADMIN_API_URL`. Postman's `baseUrl` is a `.invalid`
+placeholder with a guard until the owner sets the admin URL from Render's page; the runbook drops the tunnel and
+gives leak steps. Contract 0.13.39 (patch, descriptions only); ADR-017 amended (staging only); production
+unchanged. No migration, golden, `ErrorCode`, flag, WS event, money path or `app/` change. `make gate` owed
+(BACKLOG §3); criterion 4 closes at the owner's first admin call after the deploy (§3).
 **Depends on:** B28 (merged `40fe5cd`: the Blueprint, the launcher, the staging admin token).
 **Read first:** CLAUDE.md, `render.yaml`, `tools/render_launch.py` (`ADMIN_HOST`, the worker's supervisor, the web
 commands on `PORT`), `docs/tasks/B28/plan.md` (D2, doc conflict 1), `docs/decisions/ADR-017-ingress-and-surfaces.md`
