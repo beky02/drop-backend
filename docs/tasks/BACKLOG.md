@@ -659,8 +659,9 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   their F62 (the live diagnostics) is merged in their local main (`8e50b591`), not pushed: open the mini-app with
   `?livelog=1`, read `window.__dropSocketLog.text()` in the console; each close has its cause (open-timeout,
   snapshot-wait, silent, pongs-missed, hidden, server-close with code and reason, done), ticket outcomes, slow
-  pongs, visibility and network changes; memory only, no ticket, token, phone or handle. Left: their push to
-  Vercel staging, the owner's backend redeploy, then one live drop with the log
+  pongs, visibility and network changes; memory only, no ticket, token, phone or handle. Pushed 4 Dec 2026
+  (their origin/main `4892c201`, Vercel staging builds from it). Left: the owner's backend redeploy, then one live
+  drop with the log
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
   (B09f, B09i, B09k, B09m, login with telebirr)
 - [ ] telebirr's answers to Q1–Q4 (`docs/telebirr.md`) and the legal check — B09 — unblock the real adapter
