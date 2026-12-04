@@ -61,8 +61,9 @@ def test_a_start_too_soon_is_refused_here(start_in: int) -> None:
 
 def test_the_shortest_start_passes_stagings_lead() -> None:
     """B25e: staging's lead is 1 minute (render.yaml's `drop-staging-admin` `MIN_START_LEAD_S`, held by
-    `tests/unit/test_render_blueprint.py`); the tool asks a minute more (a sleeping admin service takes about
-    a minute to wake before the create and the publish), and its shortest start passes the guardrails."""
+    `tests/unit/test_render_blueprint.py`); the tool asks the lead plus its 90 s HTTP timeout (a sleeping
+    admin service takes about a minute to wake before the create), so the publish still has the lead, and its
+    shortest start passes the guardrails."""
     staging_lead_ms = 60_000
     # concurrency-clock MINOR 2: the publish still has the lead left after a cold service's full timeout
     assert staging_lead_ms + staging_drops.HTTP_TIMEOUT_S * 1000 <= staging_drops.MIN_START_IN * 60_000

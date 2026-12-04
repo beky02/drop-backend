@@ -48,7 +48,9 @@ _HOST_NAME: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?
 MIN_START_IN: Final = (
     3  # minutes: staging's 1-minute lead (B25e) plus the 90 s timeout a cold admin service gets
 )
-HTTP_TIMEOUT_S: Final = 90  # the free admin service takes about a minute to wake after 15 minutes idle
+# The free admin service takes about a minute to wake after 15 minutes idle. httpx applies it to each step
+# (connect, read), so a slower wake can still take longer: the server then answers 422 or 409, printed as is
+HTTP_TIMEOUT_S: Final = 90
 DEFAULT_START_IN: Final = 6  # minutes: the owner's ~5-minute test drop (B25e)
 CONDITIONS: Final = ("NEW", "USED", "REFURBISHED")
 CATEGORIES: Final = ("PHONE", "TV", "APPLIANCE", "AIRTIME", "OTHER")
