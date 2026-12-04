@@ -39,7 +39,7 @@ from urllib.parse import quote, urlsplit
 # B28a: the surface each web command serves, pinned here so no environment can move it (ADR-017: never `all`)
 SURFACES: Final = {"api": "public", "admin": "admin"}
 DEFAULT_PORT: Final = "10000"  # Render's default `PORT` for web services
-SCHEMA_WAIT_S: Final = 300.0  # the API and the gateway wait this long for the worker's pre-deploy, then fail
+SCHEMA_WAIT_S: Final = 300.0  # the web services wait this long for the worker's pre-deploy, then fail
 SCHEMA_POLL_S: Final = 5.0
 STOP_GRACE_S: Final = 25.0  # Render kills 30 s after SIGTERM
 RESTART_BACKOFF_S: Final = (1.0, 30.0)  # a non-essential child's wait before it starts again, doubling
@@ -178,7 +178,8 @@ def compose_env(environ: Mapping[str, str], *, app_role: bool = True) -> dict[st
     return env
 
 
-# The key files the API and the worker's processes open at start (Render secret files, `drop-staging-private`)
+# The key files the API, the admin service and the worker's processes open at start (Render secret files,
+# `drop-staging-private`)
 KEY_PATHS: Final = (
     "JWT_PRIVATE_KEY_PATH",
     "JWT_PUBLIC_KEY_PATH",
@@ -256,7 +257,10 @@ def surface_env(env: Mapping[str, str], what: str, *, say: Log = log) -> dict[st
     given = env.get("API_SURFACE")
     if given is not None and given != surface:
         say(f"API_SURFACE={given!r} from Render ignored: `{what}` serves {surface!r}")
-    pinned = {**env, "API_SURFACE": surface}
+    pinned_keys = {"API_SURFACE"} | ({"CORS_ORIGINS"} if surface == "admin" else set())
+    # Settings reads names in any case (`api_surface=` too): every spelling of a pinned name goes first
+    pinned = {key: value for key, value in env.items() if key.upper() not in pinned_keys}
+    pinned["API_SURFACE"] = surface
     if surface == "admin":
         pinned["CORS_ORIGINS"] = ""
     return pinned

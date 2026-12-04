@@ -2,7 +2,7 @@
 
     python -m tools.staging_drops product --name "Galaxy A17" --cost-etb 33000 --image https://…/a17.webp
     read -rs TOKEN && export TOKEN      # paste a token from `make staging-admin-token ROLE=OPS` on the laptop
-    export ADMIN_API_URL=https://<the admin service's host>   # drop-staging-admin's page on Render
+    export ADMIN_API_URL=https://<the host on drop-staging-admin's Render page>   # exactly as shown there
     python -m tools.staging_drops drop --product <id from above> --start-in 20
     python -m tools.staging_drops list
 
@@ -30,6 +30,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 import uuid
 from collections.abc import Mapping, Sequence
@@ -39,6 +40,7 @@ from urllib.parse import urlsplit
 
 ADMIN_URL_VAR: Final = "ADMIN_API_URL"  # B28a: the drop-staging-admin service's URL (its Render page)
 _LOOPBACK: Final = frozenset({"127.0.0.1", "localhost", "::1"})  # plain http only to these (tests and dev)
+_HOST_NAME: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")  # letters, digits, . and -
 MIN_START_IN: Final = 20  # minutes; the server refuses a start less than 15 minutes away (B25a)
 CONDITIONS: Final = ("NEW", "USED", "REFURBISHED")
 CATEGORIES: Final = ("PHONE", "TV", "APPLIANCE", "AIRTIME", "OTHER")
@@ -144,24 +146,30 @@ def admin_url(environ: Mapping[str, str]) -> str:
     """B28a: the admin API's origin from `ADMIN_API_URL`. The admin token goes there, so it must be https
     (plain http to loopback only) and nothing but scheme, host and port: no user, path, query or fragment.
     Refusals never repeat the value."""
-    hint = (
-        f"set {ADMIN_URL_VAR} to the admin service's URL from its Render page: "
-        f"export {ADMIN_URL_VAR}=https://drop-staging-admin.onrender.com (with Render's suffix, if any)"
+    hint = (  # no plausible default host: Render suffixes a taken name, so the plain one may be a stranger's
+        f"set {ADMIN_URL_VAR} to the URL on drop-staging-admin's Render page, exactly as shown there: "
+        f"export {ADMIN_URL_VAR}=https://<that host>"
     )
     raw = environ.get(ADMIN_URL_VAR, "").strip()
     if not raw:
         raise StagingError(hint)
     try:
         parts = urlsplit(raw)
-        parts.port  # noqa: B018 - raises ValueError on a malformed port
+        port = parts.port  # raises ValueError on a malformed port
     except ValueError:
         raise StagingError(f"{ADMIN_URL_VAR} is not a URL; {hint}") from None
     host = parts.hostname or ""
     secure = parts.scheme == "https" or (parts.scheme == "http" and host in _LOOPBACK)
     extra = parts.username or parts.password or parts.path not in ("", "/") or parts.query or parts.fragment
-    if not host or not secure or extra or "@" in parts.netloc:
+    named = bool(_HOST_NAME.fullmatch(host)) or host == "::1"
+    netloc = f"[{host}]" if ":" in host else host
+    if port is not None:
+        netloc += f":{port}"
+    if not named or not secure or extra or (port is not None and not 0 < port < 65536):
         raise StagingError(f"{ADMIN_URL_VAR} must be an https origin, nothing after the host; {hint}")
-    return f"{parts.scheme}://{parts.netloc}"
+    if parts.netloc.lower() != netloc.lower():  # e.g. `@`, `;`, a stray `:`: anything a host name isn't
+        raise StagingError(f"{ADMIN_URL_VAR} must be an https origin, nothing after the host; {hint}")
+    return f"{parts.scheme}://{netloc}"
 
 
 def _check(resp: Any, what: str) -> Any:

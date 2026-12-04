@@ -31,8 +31,8 @@ staging-secrets: ## B28: a fresh Render staging key set into ~/.drop-staging/key
 	$(UV) run --frozen python -m tools.staging_secrets
 
 TTL ?= 900
-staging-admin-token: ## B28: print a short Render staging admin token (ROLE=…, TTL=seconds ≤ 3600) signed with the laptop-only staging key; reads no .env
-	@$(UV) run --frozen python -m tools.staging_admin_token --role $(ROLE) --ttl $(TTL)
+staging-admin-token: ## B28: print a short Render staging admin token (ROLE=…, TTL=seconds ≤ 3600, KEY=a rotated laptop-only key) signed with the laptop-only staging key; reads no .env
+	@$(UV) run --frozen python -m tools.staging_admin_token --role $(ROLE) --ttl $(TTL)$(if $(KEY), --key "$(KEY)")
 
 test-credit: ## dev/test only: add demo money (AMOUNT whole ETB) to the account holding PHONE, through the admin API (B16a)
 	@set -a; [ -f .env ] && . ./.env; set +a; PHONE="$(PHONE)" $(UV) run --frozen python -m tools.demo_credit --amount-etb "$(AMOUNT)"

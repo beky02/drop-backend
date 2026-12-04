@@ -153,6 +153,8 @@ def test_refuses_outside_staging_and_without_a_token(
         ("  https://admin.example:8443 ", "https://admin.example:8443"),
         ("http://127.0.0.1:8002", "http://127.0.0.1:8002"),  # dev and tests only
         ("http://localhost:8002", "http://localhost:8002"),
+        ("http://[::1]:8002", "http://[::1]:8002"),
+        ("HTTPS://Drop-Staging-Admin-AB12.onrender.com", "https://drop-staging-admin-ab12.onrender.com"),
     ],
 )
 def test_the_admin_url_is_an_https_origin(raw: str, origin: str) -> None:
@@ -174,13 +176,20 @@ def test_the_admin_url_is_an_https_origin(raw: str, origin: str) -> None:
         "https://drop-staging-admin.onrender.com:99999",
         "ftp://drop-staging-admin.onrender.com",
         "https://",
+        "https://evil.example\\.a.onrender.com",  # security-privacy n2: not host names
+        "https://a.example;x",
+        "https://a.example:",
+        "https://a.example:0",
+        "https://-a.example",
+        "https://a_b.example",
+        "http://[::2]:8002",
     ],
 )
 def test_the_admin_url_is_refused_without_echoing_it(raw: str) -> None:
     with pytest.raises(StagingError, match="ADMIN_API_URL") as caught:
         admin_url({"ADMIN_API_URL": raw})
     assert "secret-pw" not in str(caught.value) and "evil.example" not in str(caught.value)
-    assert "Render page" in str(caught.value)
+    assert "Render page" in str(caught.value) and "onrender.com" not in str(caught.value)  # no default host
 
 
 def test_drop_and_list_need_the_admin_url(

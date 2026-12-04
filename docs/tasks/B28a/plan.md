@@ -38,6 +38,10 @@ no money path.
   middleware in `app/entrypoints/api.py` would make `make perf AB=main` owed. The row says: a setting, off by
   default, checked in the admin token dependency (not the HTTP stack), answering the contract's 403 `FORBIDDEN`,
   after `CF-Connecting-IP`; take it if the admin URL is ever misused or before anyone outside the team holds a token.
+  *(Corrected after the review, 4 Dec 2026: Render does offer inbound IP rules for web services, at its edge, before
+  the request reaches the app and so not forgeable through `X-Forwarded-For`, but only on Scale or Enterprise
+  workspaces, IPv4 only (render.com/docs/inbound-ip-rules, the Blueprint's `ipAllowList` on a web service). Not
+  this workspace's plan: the §4 row names it as the unforgeable option if the plan ever changes.)*
 - **D6 = CORS: none on the admin service now.** The launcher sets `CORS_ORIGINS=""` for `admin` (the group's value is
   the mini-app's origin, which must not reach admin routes). When the admin UI has a host (V14): an
   `ADMIN_CORS_ORIGINS` value on the admin service, which the launcher's `admin` command passes as `CORS_ORIGINS`
@@ -48,8 +52,10 @@ no money path.
     key whose public half is the only part on Render (B28 criterion 5); every role check as before;
   - `RawPathGuard` (the plain spelling only) and `SurfaceGuard` (`/docs`, `/openapi.json` and every public path
     404 on the admin surface);
-  - the body caps (`JsonRoute`), the idempotency keys, the two-admin approvals (a rehearsal on staging: one laptop
-    key signs any `sub`);
+  - the idempotency keys, the two-admin approvals (a rehearsal on staging: one laptop key signs any `sub`);
+    *(corrected after the contract-keeper's MINOR 3: `JsonRoute` has no size cap. On Render nothing limits a
+    request body but the webhook's 8 KiB; the body is read before the token check. A §4 row; not built here: a
+    limit in the HTTP stack is a perf path)*
   - rate limits: the admin user search's (30 per 10 min per admin). No per-address limit on 401s: a token can't be
     guessed (ES256), and a flood costs the free instance's CPU only. Listed in the report's risks.
 - **D8 = contract: a description-only patch, 0.13.39.** The admin endpoints rule says "In staging and production the

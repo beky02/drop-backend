@@ -147,6 +147,22 @@ def test_each_web_command_pins_its_surface(what: str, given: str | None, logged:
     )
 
 
+def test_the_pin_covers_every_spelling_of_the_names() -> None:
+    """Security-privacy n1: Settings reads names in any case, so `api_surface=public` beside
+    `API_SURFACE=admin` would win; the pinned names go in every spelling before the pinned values are set."""
+    env = {"API_SURFACE": "admin", "api_surface": "public", "Cors_Origins": "https://x.example"}
+    env["OTHER"] = "kept"
+    admin = surface_env(env, "admin", say=lambda _: None)
+    assert {k: v for k, v in admin.items() if k.upper() in ("API_SURFACE", "CORS_ORIGINS")} == {
+        "API_SURFACE": "admin",
+        "CORS_ORIGINS": "",
+    }
+    api = surface_env(env, "api", say=lambda _: None)
+    assert [k for k in api if k.upper() == "API_SURFACE"] == ["API_SURFACE"]
+    assert api["API_SURFACE"] == "public"
+    assert api["Cors_Origins"] == "https://x.example" and api["OTHER"] == admin["OTHER"] == "kept"
+
+
 def test_the_admin_command_execs_uvicorn_on_port(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """B28a criterion 2: `render_launch admin` checks the key files, waits for the schema as the API does,
     then becomes the API's uvicorn on Render's `PORT` with the admin surface, no CORS and no migrator."""

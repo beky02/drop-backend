@@ -48,7 +48,9 @@ How the pieces fit:
 - **The admin API has its own public URL** (`drop-staging-admin`, B28a). You decided this on 4 Dec 2026, for
   staging only: there is no VPN, IP allowlist or TOTP sign-in in front of it, as production will have. **The admin
   token is the only thing that stops a stranger.** It answers only `/v1/admin/*` and `/healthz`; every other path
-  is 404 there, and every `/v1/admin/*` path is 404 on the mini-app's API.
+  is 404 there, and every `/v1/admin/*` path is 404 on the mini-app's API. Between work sessions you can
+  **Suspend** it (its **Settings**) and **Resume** it when you need it: while suspended nobody reaches it, and
+  scanners can't keep it awake and use up the free hours below.
 - **Admin tokens are signed on your laptop**, with a staging key that never goes to Render. A token lasts at most
   an hour (15 minutes is the usual), and anyone holding it can use the admin API from anywhere until it expires.
 
@@ -240,32 +242,37 @@ Replace the hosts with your services' URLs.
       The public surface serves no admin route.
 - [ ] `curl -s https://drop-staging-gateway.onrender.com/healthz` → `200`; the same for `/livez` (Render's
       health check since B30) and `/readyz` (the gateway's self-probe passes: Key Value and the database answer).
-- [ ] **The admin API at its URL** (B28a). Use the URL from `drop-staging-admin`'s page (here
-      `drop-staging-admin.onrender.com`; Render may have added a suffix). A free service that slept takes about a
-      minute to answer the first call.
+- [ ] **The admin API at its URL** (B28a). Copy the URL from the top of `drop-staging-admin`'s page, exactly.
+      **Never type the name from memory:** Render adds a suffix when a name is taken (the API got `-n5km`), so
+      the plain name may be someone else's service, and your token would go to them. A free service that slept
+      takes about a minute to answer the first call. Keep the URL in a variable (paste it in place of `<…>`):
 
   ```bash
-  curl -s https://drop-staging-admin.onrender.com/healthz
+  ADMIN_URL='https://<the host on drop-staging-admin's page>'
+  ```
+
+  ```bash
+  curl -s "$ADMIN_URL/healthz"
   ```
 
   `{"status":"ok"}`. Without a token, an admin call answers `401`, and any other path `404`:
 
   ```bash
-  curl -s -o /dev/null -w '%{http_code}\n' https://drop-staging-admin.onrender.com/v1/admin/drops
+  curl -s -o /dev/null -w '%{http_code}\n' "$ADMIN_URL/v1/admin/drops"
   ```
 
   ```bash
-  curl -s -o /dev/null -w '%{http_code}\n' https://drop-staging-admin.onrender.com/v1/config
+  curl -s -o /dev/null -w '%{http_code}\n' "$ADMIN_URL/v1/config"
   ```
 
-  With a token from your laptop:
+  With a token from your laptop (the header goes in on stdin, so the token isn't on curl's command line):
 
   ```bash
   TOKEN=$(make -s staging-admin-token ROLE=OPS)
   ```
 
   ```bash
-  curl -s -H "Authorization: Bearer $TOKEN" https://drop-staging-admin.onrender.com/v1/admin/drops
+  printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -s -H @- "$ADMIN_URL/v1/admin/drops"
   ```
 
   The answer is `200` with a list. Then `unset TOKEN`.
@@ -298,9 +305,10 @@ Replace the hosts with your services' URLs.
      ```bash
      read -rs TOKEN && export TOKEN
      ```
-     Tell the tool where the admin API is (B28a: the admin service's URL, from its page; https only):
+     Tell the tool where the admin API is (B28a: the URL at the top of `drop-staging-admin`'s page, copied
+     exactly, never typed from memory; https only):
      ```bash
-     export ADMIN_API_URL=https://drop-staging-admin.onrender.com
+     export ADMIN_API_URL='https://<the host on drop-staging-admin's page>'
      ```
      ```bash
      python -m tools.staging_drops drop --product <the id> --start-in 20
@@ -327,10 +335,11 @@ B29: the admin API adds catalogue products, so a product and its drop can be mad
 without the worker's Shell. B28a: Postman calls the admin service at its own URL, with a token. No tunnel. The
 mini-app's API answers `404` to every `/v1/admin/*` path; the admin service answers only those (and `/healthz`).
 
-1. **Find the admin URL:** in Render, open `drop-staging-admin`; its URL is at the top of the page, for example
-   `https://drop-staging-admin.onrender.com` (Render may add a suffix, like `-ab12`). If the service slept (15
-   minutes without calls), the first request takes about a minute; open `<admin URL>/healthz` in a browser first
-   to wake it.
+1. **Find the admin URL:** in Render, open `drop-staging-admin`; its URL is at the top of the page. Copy it
+   from there, exactly. **Never type the name from memory:** Render adds a suffix when a name is taken (the API
+   got `-n5km`), so the plain name may be someone else's service, and every request would hand them your token.
+   If the service slept (15 minutes without calls), the first request takes about a minute; open
+   `<admin URL>/healthz` in a browser first to wake it. If you suspended it (below), **Resume** it first.
 2. **Sign a token on the laptop** (15 minutes here; at most 1 hour; the key never leaves
    `~/.drop-staging/keys/laptop-only`):
    ```bash
@@ -338,14 +347,17 @@ mini-app's API answers `404` to every `/v1/admin/*` path; the admin service answ
    ```
    Keep it in Postman's **Vault** (local and encrypted, never synced) and set the collection's `adminToken` to
    `{{vault:drop-staging-admin-token}}`; or paste it into `adminToken`'s current value only (a secret-typed
-   variable). Never put it in a shared workspace or an exported file. Signed in to a Postman cloud workspace?
-   Clear the history and the console after a session: they keep what was sent. Make a new token when calls
-   answer `401`. The token is the only thing in front of the admin API: whoever has it can call it from anywhere
-   until it expires, so keep the TTL short.
+   variable). Never put it in a shared workspace or an exported file. Signed in to Postman, the history syncs to
+   Postman's cloud as you send: if Postman signed out (its lightweight API client) does what you need, use it;
+   otherwise clear the history and the console after each session. Make a new token when calls answer `401`. The
+   token is the only thing in front of the admin API: whoever has it can call it from anywhere until it expires,
+   so keep the TTL short.
 3. **Import the collection** `docs/postman/drop-staging-admin.postman_collection.json` (File → Import; re-import
    it after B28a: the old one points at the tunnel). It holds no token or key. Its variables: `baseUrl`
-   (`https://drop-staging-admin.onrender.com`: **set it to the admin URL from step 1**, in the collection's
-   **Variables** tab, with no `/` at the end and no `/v1`), `adminToken`, `productId`, `dropId`. Every
+   (`https://set-admin-url-from-render.invalid`, a placeholder: **set it to the admin URL from step 1**, in the
+   collection's **Variables** tab, with no `/` at the end and no `/v1`; until you do, every request stops before
+   it is sent with "Set baseUrl to the URL on drop-staging-admin's Render page"), `adminToken`, `productId`,
+   `dropId`. Every
    request sends `Authorization: Bearer {{adminToken}}`; every write sends `Idempotency-Key: {{$guid}}`, a fresh
    UUID per send. To retry a request that timed out without making a second product or drop, send it again with
    the same key: set the header to the UUID of the first try instead of `{{$guid}}`.
@@ -515,8 +527,10 @@ Rotate **between drops**: the processes still running hold the old values until 
 - **`AUTH_HASH_SECRET`** (in `drop-staging-private`): rotating it voids every live login code and sign-up token.
   **`RATE_LIMIT_KEY_SECRET`** (same group): rotating it only resets the rate-limit windows. Redeploy the API, the
   admin service and the worker after either. The gateway's own copies are never used.
-- **The keys:** run `make staging-secrets` again with `--dir` set to a new empty folder. Replace the five secret
-  files and redeploy the API, the admin service and the worker. Players' access tokens stop working (they last
+- **The keys:** make a new set in a new empty folder (`make staging-secrets` has no folder option):
+  `uv run python -m tools.staging_secrets --dir ~/.drop-staging/keys-<date>`. Replace the five secret files and
+  redeploy the API, the admin service and the worker; sign admin tokens with the new key from then on
+  (`make -s staging-admin-token ROLE=OPS KEY=~/.drop-staging/keys-<date>/laptop-only/admin_es256.pem`). Players' access tokens stop working (they last
   15 minutes); the app
   refreshes them.
 - **An admin token** lives at most an hour (`ADMIN_TOKEN_MAX_TTL_S=3600`), 15 minutes by default. Keep it in a
@@ -528,10 +542,26 @@ Rotate **between drops**: the processes still running hold the old values until 
   ```
 
   **If a token leaks** (pasted somewhere, a shared Postman workspace, a screenshot), it works from anywhere until
-  it expires (B28a: no VPN or allowlist). To stop it at once, end every admin token: run `make staging-secrets`
-  with `--dir` set to a new empty folder, replace only the secret file `admin_es256.pub` in `drop-staging-private`
-  with the new one, and deploy **the admin service** (the only service that serves admin routes). Sign new tokens
-  with the new folder's `laptop-only/admin_es256.pem` from then on.
+  it expires (B28a: no VPN or allowlist). Stop it at once, then end every admin token:
+  1. **Suspend `drop-staging-admin`** (its **Settings → Suspend**): no admin call gets through from then on. Players
+     don't notice (the mini-app never calls it).
+  2. Make a new key set in a new empty folder:
+
+     ```bash
+     uv run python -m tools.staging_secrets --dir ~/.drop-staging/keys-<date>
+     ```
+
+  3. In `drop-staging-private`'s **Secret Files**, replace only `admin_es256.pub` with the new folder's
+     `upload/admin_es256.pub`. Then **Resume** `drop-staging-admin` and **Manual Deploy** it (it is the only service
+     that serves admin routes; the old key's tokens now answer `401`).
+  4. Sign new tokens with the new key:
+
+     ```bash
+     make -s staging-admin-token ROLE=OPS TTL=900 KEY=~/.drop-staging/keys-<date>/laptop-only/admin_es256.pem
+     ```
+
+  5. Tell the project when the leak happened: the database's `audit_log` lists every admin change with its time
+     (every laptop token carries the same admin id, so the times are what tell yours from another's).
 
 ## Troubleshooting
 
@@ -571,7 +601,7 @@ Rotate **between drops**: the processes still running hold the old values until 
 | Production design | Staging on Render | Why it is acceptable here |
 |---|---|---|
 | An admin ingress behind a VPN or an IP allowlist, then a TOTP identity proxy that issues the tokens (ADR-010, `infra/README.md`) | The admin API at its own public URL (`drop-staging-admin`, B28a), with no VPN, allowlist or TOTP proxy. Tokens signed on your laptop with a staging-only key, at most an hour. | Your decision of 4 Dec 2026, for staging only: the token is the only guard. Staging holds team numbers and demo money only. The admin ingress and the TOTP proxy remain production requirements. |
-| An nginx public ingress: the path allowlist, encoded-path refusal, body limits, the share host's server, the read timeout, per-address socket caps (`infra/deploy/nginx/`) | Render's proxy behind Cloudflare. The API's own `API_SURFACE=public` (404 to every admin path, any spelling), `AdminPathGuard`, body caps and rate limits. | Team traffic only. **Share links (`https://<SHARE_HOST>/d/<code>`) don't open on staging**: nothing serves `/d/` there until drop-frontend's host forwards it to `/v1/share/<code>`. |
+| An nginx public ingress: the path allowlist, encoded-path refusal, body limits, the share host's server, the read timeout, per-address socket caps (`infra/deploy/nginx/`) | Render's proxy behind Cloudflare. The API's own `API_SURFACE=public` (404 to every admin path, any spelling), `AdminPathGuard` and rate limits. **No request-body limit** outside the webhook's (8 KiB): the app reads a body of any size Render and Cloudflare pass (BACKLOG §4 has the row). | Team traffic only. **Share links (`https://<SHARE_HOST>/d/<code>`) don't open on staging**: nothing serves `/d/` there until drop-frontend's host forwards it to `/v1/share/<code>`. |
 | Redis with per-client credentials, and `arq:*` denied to every client but the worker | One private Key Value instance on Render's private network, shared credentials | Not reachable from outside Render (`ipAllowList: []`) |
 | A synchronous Postgres replica and failover (TDD §1.4); `log_error_verbosity = terse`; chrony slewing the database host's clock | One managed instance. Render runs its clock and its logs. | No failover drills on staging |
 | One active engine and a standby | One engine in the worker; Render restarts it | A restart takes the leader lock again within seconds |
