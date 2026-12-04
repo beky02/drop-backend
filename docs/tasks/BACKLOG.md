@@ -2372,6 +2372,13 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   but doesn't say it; it holds per socket, not across a replaced one. One sentence, descriptions only —
   drop-frontend's question (F71 L6 / F12i contract N3, 4 Dec 2026, /pm's answer) — in the next contract patch
   (B21j's 0.13.40), with the row above
+- [ ] An edge cache for production's shared reads: the reference nginx (`infra/deploy/nginx/`) has no
+  `proxy_cache`, so every anonymous drop read still reaches an API process (B31's in-process copy saves the
+  database read, not the request). At 10k players a drop's start and close are bursts of the same few reads: a
+  `proxy_cache` keyed as B31's (no Authorization, the route's own query), honouring `s-maxage`, purged or
+  short-lived on B31a's changes, would absorb them at the edge. Ops' and the owner's call with production's host;
+  `tests/ingress` checks it — the owner's question "what if we have 10k users joining the live bidding?" (4 Dec
+  2026, via drop-frontend's PM; their F75/F75b cut the client's reads) — with production's ingress, before launch
 - [ ] Optional: `ADMIN_API_URL` as an OWNER line in render.yaml's `drop-staging` group, with `render_launch admin`
   refusing a value naming another `.onrender.com` host than its own `RENDER_EXTERNAL_URL` (as `check_live_ws_url`
   does for the gateway), so `tools/staging_drops.py` reads a checked value with no `export` in the Shell. Not taken
