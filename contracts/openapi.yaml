@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.39
+  version: 0.13.40
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -123,16 +123,18 @@ info:
       lost its database connection while saving a change, or after part of it was saved: the change may or may
       not have been saved, as when a response is lost, so retry with the same Idempotency-Key
       (`POST /auth/refresh`: a lost answer, retry once at once with the same token, see Sessions).
-    - The ingress in front of the API answers some requests itself, with a problem+json body and `Cache-Control:
-      no-store` like the API's (but no `X-Request-ID`): 400 `VALIDATION` for a path holding an encoded `/`, `.`, `\`
-      or NUL (`%2F`, `%2E`, `%5C`, `%00`, any case), `//`, a `.` or `..` segment, or a `#`; 404 `NOT_FOUND` for a path
-      it doesn't serve; 413 `VALIDATION` for a body over 16 KiB (8 KiB on the webhook, 64 KiB on the admin ingress in
-      production); 403 `FORBIDDEN` for a webhook from an address that isn't telebirr's, or for any request to the
-      admin ingress (production) from outside its allowlist; 429 `RATE_LIMITED` with `Retry-After` (see Rate limits),
-      also for a `/live` handshake over the sockets one client address may hold at once (reconnect as after any
-      close). Nothing reached the API, so nothing was changed. Its 502 and 504, and its 400 or 414 for a request line
-      or header too long to read, are nginx's own pages, with no problem body and no `Cache-Control`: treat a 502 or
-      504 as a lost answer.
+    - In production, the ingress in front of the API answers some requests itself, with a problem+json body and
+      `Cache-Control: no-store` like the API's (but no `X-Request-ID`): 400 `VALIDATION` for a path holding an encoded
+      `/`, `.`, `\` or NUL (`%2F`, `%2E`, `%5C`, `%00`, any case), `//`, a `.` or `..` segment, or a `#`; 404
+      `NOT_FOUND` for a path it doesn't serve; 413 `VALIDATION` for a body over 16 KiB (8 KiB on the webhook, 64 KiB on
+      the admin ingress); 403 `FORBIDDEN` for a webhook from an address that isn't telebirr's, or for any request to
+      the admin ingress from outside its allowlist; 429 `RATE_LIMITED` with `Retry-After` (see Rate limits), also for
+      a `/live` handshake over the sockets one client address may hold at once (reconnect as after any close).
+      Nothing reached the API, so nothing was changed. Its 502 and 504, and its 400 or 414 for a request line or
+      header too long to read, are nginx's own pages, with no problem body and no `Cache-Control`: treat a 502 or 504
+      as a lost answer. This whole paragraph is production's (0.13.40): staging has no such ingress, so none of these
+      answers comes from one there (the API's own answers still apply); a 502 or 504 from the host in front of
+      staging is a lost answer too.
     - Server time and CORS (0.13.1): every REST answer from the API carries `X-Server-Time`, the server's clock in
       epoch milliseconds, the same database-clock estimate as the live socket's `serverTime` (the offset for
       countdowns outside the live room: `serverTime − (sentAt + rtt/2)`, from the lowest-round-trip answers, as with
@@ -146,8 +148,8 @@ info:
       read both. Cross-origin, leave revalidation (`If-None-Match`, `ETag`) to the browser's own cache: the app's
       code can't send or read those headers. The public address's allowlist holds the mini-app's origin, and the
       admin console's if the console calls the public address from a browser (see the admin endpoints rule); the
-      admin address's holds the console's only. The ingress's own answers (below) carry neither `X-Server-Time`
-      nor CORS headers yet: a browser on another origin sees them as a network failure.
+      admin address's holds the console's only. The ingress's own answers (above; production only) carry neither
+      `X-Server-Time` nor CORS headers yet: a browser on another origin sees them as a network failure.
     - Rate limits: over a limit → 429 `RATE_LIMITED` with `Retry-After` (whole seconds, at least 1). Nothing
       was changed or stored: retry after that delay with the same Idempotency-Key. Limited routes: bids (per
       user per drop: one bid per 700 ms, and a per-user cap across drops; a retry with the same key is never
@@ -165,8 +167,8 @@ info:
       also a signed one for another merchant or over the size limit; a signed payment or refund notify for this
       merchant within the size limit is never limited), `POST /live/ticket` (per user),
       `POST /support/cases` (per user), the winner's `/awards/{dropId}/*` writes (the claim, the callback and the
-      photo consent: one bucket per user) and, at the ingress, public log reads (`GET /drops/{dropId}/bids`,
-      `/public/*` and `GET /winners`, per client address) and the share page (`https://<shareHost>/d/<code>`, per
+      photo consent: one bucket per user) and, at the ingress (production), public log reads
+      (`GET /drops/{dropId}/bids`, `/public/*` and `GET /winners`, per client address) and the share page (`https://<shareHost>/d/<code>`, per
       client address). Values are server settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except these:
       - **The shared reads (B31, 0.13.35):** the 200s of `GET /drops`, `GET /drops/{dropId}`,
@@ -2580,9 +2582,10 @@ paths:
       tags: [admin]
       summary: Lifecycle command. pause/resume/cancel need a second approver.
       description: >-
-        publish (roles ADMIN, OPS): DRAFT → SCHEDULED, only while `startAt` is at least 15 minutes away (players get
-        notice of it; 30 minutes before 0.13.34, the funding gate's window, which B25a removed) and the product has
-        an image (else 409 INVALID_STATE); the guardrails are checked again in create's order: the ladder (422
+        publish (roles ADMIN, OPS): DRAFT → SCHEDULED, only while `startAt` is at least the server's start lead away
+        (15 minutes by default and never less in production: players' notice of it; 30 minutes before 0.13.34, the
+        funding gate's window, which B25a removed; since 0.13.40 a test environment may set it shorter, down to
+        1 minute) and the product has an image (else 409 INVALID_STATE); the guardrails are checked again in create's order: the ladder (422
         LADDER_INVALID with `reason`), then the phase rules of `AdminDropCreate`, the stored kinds and the schedule
         (422 VALIDATION, `errors[].loc` from `drop`). So a DRAFT made before 0.13.36 with 6–8 phases answers
         `guardrail.phases_length`, and one with a reset above 3600 s `guardrail.reset_too_long` (create it again).
@@ -2659,9 +2662,10 @@ paths:
         "409":
           description: >-
             INVALID_STATE (the drop's status, its start time, its deadline or its product doesn't allow this command,
-            e.g. not a DRAFT, the start is less than 15 minutes away, the deadline has passed or the product has no
-            image; or you already have a request for this command pending; or the approval has expired, was
-            already used, or was set aside because another request for the command was applied; `detail` says why)
+            e.g. not a DRAFT, the start is less than the server's start lead away (15 minutes by default, never less
+            in production), the deadline has passed or the product has no image; or you already have a request for
+            this command pending; or the approval has expired, was already used, or was set aside because another
+            request for the command was applied; `detail` says why)
             | NEEDS_APPROVAL (another admin must approve it: you made this request, or you created the drop you are
             cancelling)
             | BALANCE_CAP (cancel only, rare: one participant's refund would take their balance over the 200000
@@ -2699,13 +2703,15 @@ paths:
         the engine hasn't started it yet), to any later `startAt`: **no cap** on how far ahead or how often (the owner,
         1 Dec 2026). Admin create's schedule rules apply to the new start (→ 422 VALIDATION, `errors[].type`
         `guardrail.start_not_later` when it isn't later than the current start, also one in the past;
-        `guardrail.start_too_soon` when it is less than 15 minutes away, 0.13.34); the approval checks them again on the
-        database clock (the request's start can have come too close by then: 422, and the request stays PENDING).
-        Approving with another `startAt` than the request's → 422 VALIDATION, `errors[].type` `approval.start_at`
-        at `body.startAt`. A request whose start comes within 15 minutes before anyone approves it can't be
-        approved and holds your one pending postpone of the drop until its `expiresAt`: ask for a start well
-        beyond 15 minutes plus the approval's time. A request alone holds nothing back, and nothing stops a drop
-        that isn't postponed: it starts at its time whatever its registrations (no funding gate since 0.13.34).
+        `guardrail.start_too_soon` when it is less than the server's start lead away: 15 minutes by default and never
+        less in production since 0.13.34; since 0.13.40 a test environment may set it shorter, down to 1 minute);
+        the approval checks them again on the database clock with the server's start lead (the same setting; the
+        request doesn't store one), so the request's start can have come too close by then: 422, and the request
+        stays PENDING. Approving with another `startAt` than the request's → 422 VALIDATION, `errors[].type`
+        `approval.start_at` at `body.startAt`. A request whose start comes within the start lead before anyone
+        approves it can't be approved and holds your one pending postpone of the drop until its `expiresAt`: ask
+        for a start well beyond the start lead plus the approval's time. A request alone holds nothing back, and
+        nothing stops a drop that isn't postponed: it starts at its time whatever its registrations (no funding gate since 0.13.34).
         Times are kept to the millisecond. The drop stays SCHEDULED with the new `startAt`; `postponedFromStartAt`
         keeps the first start (set by the first postpone, never changed). Every registration and entry fee carries
         over: **nothing is refunded**, no money moves, and joining stays open (also once it is live, until 0:00). Every
@@ -2713,7 +2719,8 @@ paths:
         it replaced) and an SMS by their settings (`smsReminders`; push by `remindersEnabled` once there is push),
         written in the approval's transaction; the SMS isn't sent if, before it goes, the drop is postponed again
         (the later one's goes) or cancelled; the 15-minute reminder goes again for the new start (DROP_STARTING
-        included), and a reminder still unsent for the old start is dropped. The live socket sends `postponed` with the new start. The hash chain's genesis uses the start the
+        included; none for a new start less than 10 minutes away, which only a test environment's shorter start
+        lead allows), and a reminder still unsent for the old start is dropped. The live socket sends `postponed` with the new start. The hash chain's genesis uses the start the
         drop actually starts at. `reason` goes into the hash-chained audit log (the same rules as the lifecycle
         commands' reason: no personal data, 422); neither admin's reason is shown to users (the postpone message
         says the new date). A retry with the same Idempotency-Key returns the stored response.
@@ -2732,7 +2739,9 @@ paths:
                   type: string
                   format: date-time
                   description: >-
-                    The new start: later than the current one and at least 15 minutes away, kept to the millisecond
+                    The new start: later than the current one and at least the server's start lead away (15 minutes
+                    by default and never less in production; a test environment may set it shorter, down to
+                    1 minute), kept to the millisecond
                     (2000–2099 UTC, as every date-time). The approver sends the request's start
                 reason: { type: string, minLength: 5, maxLength: 500 }
                 approvalId:
@@ -4356,8 +4365,12 @@ components:
         at most once (`guardrail.kinds_not_in_order`), the last FINAL or LAST (`guardrail.last_kind_not_final`); a
         missing or unknown kind is a schema error (422 VALIDATION). The kinds are stored with the phases. There is
         no `maxDurationS` (no hard stop since B26a) and no `minRegistrations` (no funding gate since 0.13.34):
-        both are refused (0.13.36: bodies are exact). Schedule (→ 422 VALIDATION): startAt at least 15 minutes in
-        the future (players get notice of it; 30 before 0.13.34, the gate's window) and registrationOpensAt before
+        both are refused (0.13.36: bodies are exact). Schedule (→ 422 VALIDATION): startAt at least the server's
+        start lead in the future (15 minutes by default and never less in production: players get notice of it; 30
+        before 0.13.34, the gate's window; since 0.13.40 a test environment may set it shorter, down to 1 minute.
+        The 15-minute reminder and DROP_STARTING go once, as their window opens 15 minutes before the start, to who
+        has joined by then: a drop published less than 15 minutes ahead reminds nobody who joins after its publish,
+        and one published less than 10 minutes ahead reminds nobody) and registrationOpensAt before
         startAt (the T−30 rule for registration went with the gate); both between 2000 and 2099 UTC. Their
         `errors[].type`: `guardrail.start_not_in_future`, `guardrail.start_too_soon`,
         `guardrail.registration_not_before_start` (`guardrail.registration_after_funding_gate` is no longer

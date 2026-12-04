@@ -8,13 +8,15 @@ All functions run inside the caller's transaction and never commit.
   id. The cursor is opaque base64url JSON.
 - **Create** (`create_draft`): ladder guardrails (`core.fees.validate_ladder_santim` → 422 `LADDER_INVALID`
   with `reason`), then phases (`core.schedule.validate_phases`), their kinds (`validate_phase_kinds`; B26c),
-  the product (exists, has an image) and the schedule on the DB clock (→ 422 `VALIDATION` with
-  `errors[].loc`). Times are floored to the millisecond. The kinds are stored with the phases; B26c: no
-  `max_duration_s` (the column's unused default) and `min_registrations` 0 (decides nothing since B25a).
-- **Publish**: `FOR UPDATE` on the drop, then DRAFT → SCHEDULED only while `start_at` is at least 15 minutes
-  away (B25a) and the product has an image (else 409 `INVALID_STATE`); the guardrails run again, the stored
-  kinds included (`validate_stored_kinds`: a DRAFT made before B26c has none and is named by count). Enqueues
-  `drop.published` on the `drops` topic (workers only, B10 new-drop alerts).
+  the product (exists, has an image) and the schedule on the DB clock with the caller's start lead (B25e: the
+  server's `MIN_START_LEAD_S`, 15 minutes in production) (→ 422 `VALIDATION` with `errors[].loc`). Times are
+  floored to the millisecond. The kinds are stored with the phases; B26c: no `max_duration_s` (the column's
+  unused default) and `min_registrations` 0 (decides nothing since B25a).
+- **Publish**: `FOR UPDATE` on the drop, then DRAFT → SCHEDULED only while `start_at` is at least the start
+  lead away (B25a: 15 minutes; B25e: the caller's) and the product has an image (else 409 `INVALID_STATE`);
+  the guardrails run again, the stored kinds included (`validate_stored_kinds`: a DRAFT made before B26c has
+  none and is named by count). Enqueues `drop.published` on the `drops` topic (workers only, B10 new-drop
+  alerts).
 - **Join lock**: `lock_for_registration` = `FOR SHARE` (TDD §5.5).
 """
 
@@ -38,7 +40,6 @@ from app.core.hashchain import iso_ms
 from app.core.limits import ADDIS_ABABA
 from app.core.money import Santim, format_etb
 from app.core.schedule import (
-    MIN_START_LEAD_MS,
     PhaseKind,
     join_open,
     phase_kinds,
@@ -439,16 +440,29 @@ def _raise_kinds(code: str, index: int | None, where: str) -> None:
     raise _validation("the phase kinds break a guardrail", (loc, _KIND_MSG[code], code))
 
 
-def _check_schedule(opens: datetime, start: datetime, now: datetime, where: str) -> None:
-    code = validate_schedule(to_ms(opens), to_ms(start), to_ms(now))
+def _lead_words(lead_ms: int) -> str:
+    """The start lead as the texts say it (B25e): "15 minutes", "1 minute", or seconds when it isn't whole
+    minutes ("90 seconds")."""
+    seconds, rest = divmod(lead_ms, 1000)
+    if rest:
+        return f"{lead_ms} ms"
+    minutes, odd = divmod(seconds, 60)
+    if odd or not minutes:
+        return f"{seconds} second{'' if seconds == 1 else 's'}"
+    return f"{minutes} minute{'' if minutes == 1 else 's'}"
+
+
+def _check_schedule(opens: datetime, start: datetime, now: datetime, where: str, *, lead_ms: int) -> None:
+    code = validate_schedule(to_ms(opens), to_ms(start), to_ms(now), lead_ms=lead_ms)
     if code == "START_NOT_IN_FUTURE":
         raise _validation(
             "the start time must be in the future", ((where, "startAt"), "not in the future", code)
         )
-    if code == "START_TOO_SOON":  # B25a plan D2: players' notice (no funding gate)
+    if code == "START_TOO_SOON":  # B25a plan D2: players' notice (no funding gate); B25e: the server's lead
+        lead = _lead_words(lead_ms)
         raise _validation(
-            "the start must be at least 15 minutes away (players get notice of it)",
-            ((where, "startAt"), "at least 15 minutes ahead", code),
+            f"the start must be at least {lead} away (players get notice of it)",
+            ((where, "startAt"), f"at least {lead} ahead", code),
         )
     if code == "REGISTRATION_NOT_BEFORE_START":
         raise _validation(
@@ -467,8 +481,9 @@ async def _check_product(conn: AsyncConnection, product_id: uuid.UUID) -> None:
         )
 
 
-async def create_draft(conn: AsyncConnection, spec: DraftSpec, now: datetime) -> DropView:
-    """Validate and insert a DRAFT drop. `now` is the DB clock (`db_now_ms`)."""
+async def create_draft(conn: AsyncConnection, spec: DraftSpec, now: datetime, *, lead_ms: int) -> DropView:
+    """Validate and insert a DRAFT drop. `now` is the DB clock (`db_now_ms`); `lead_ms` the server's start
+    lead (B25e, `Settings.min_start_lead_ms`)."""
     _check_ladder(spec.ladder_santim, spec.entry_fee_santim)
     _check_phases(spec.phases, "body")
     _raise_kinds(*validate_phase_kinds(spec.kinds), "body")
@@ -476,7 +491,7 @@ async def create_draft(conn: AsyncConnection, spec: DraftSpec, now: datetime) ->
         _raise_kinds("KINDS_LENGTH", None, "body")
     await _check_product(conn, spec.product_id)
     opens, start = from_ms(to_ms(spec.registration_opens_at)), from_ms(to_ms(spec.start_at))
-    _check_schedule(opens, start, now, "body")
+    _check_schedule(opens, start, now, "body", lead_ms=lead_ms)
     drop_id = uuid7()
     await repo.insert_draft(
         conn,
@@ -505,20 +520,23 @@ async def lock_for_publish(conn: AsyncConnection, drop_id: uuid.UUID) -> DropVie
     return _view(row)
 
 
-async def publish(conn: AsyncConnection, drop: DropView, now: datetime) -> DropView:
-    """DRAFT → SCHEDULED. `drop` comes from `lock_for_publish` (FOR UPDATE) and `now` is read after it."""
+async def publish(conn: AsyncConnection, drop: DropView, now: datetime, *, lead_ms: int) -> DropView:
+    """DRAFT → SCHEDULED. `drop` comes from `lock_for_publish` (FOR UPDATE) and `now` is read after it;
+    `lead_ms` the server's start lead (B25e)."""
     if drop.status != "DRAFT":
         raise _invalid_state(f"the drop is {drop.status}; only a DRAFT can be published")
     if to_ms(drop.start_at) <= to_ms(now):
         raise _invalid_state("the start time has passed")
-    if to_ms(drop.start_at) - to_ms(now) < MIN_START_LEAD_MS:  # B25a plan D2 (the gate's 30 min before)
-        raise _invalid_state("publish at least 15 minutes before the start: players get notice of it")
+    if to_ms(drop.start_at) - to_ms(now) < lead_ms:  # B25a plan D2 (the gate's 30 min before); B25e
+        raise _invalid_state(
+            f"publish at least {_lead_words(lead_ms)} before the start: players get notice of it"
+        )
     if not drop.product.images:
         raise _invalid_state("the product has no image")
     _check_ladder(drop.ladder, drop.entry_fee_santim)
     _check_phases(drop.phases, "drop")  # B26c: an old DRAFT of 6–8 phases or a reset over 1 h: 422
     _raise_kinds(*validate_stored_kinds(drop.stored_kinds), "drop")  # none stored: named by count (D1)
-    _check_schedule(drop.registration_opens_at, drop.start_at, now, "drop")
+    _check_schedule(drop.registration_opens_at, drop.start_at, now, "drop", lead_ms=lead_ms)
     await repo.mark_scheduled(conn, drop.id)
     await enqueue(
         conn,
@@ -735,28 +753,38 @@ async def mark_resumed(
 
 
 def check_postpone_start(
-    current_start_at: datetime, registration_opens_at: datetime, new_start_at: datetime, now: datetime
+    current_start_at: datetime,
+    registration_opens_at: datetime,
+    new_start_at: datetime,
+    now: datetime,
+    *,
+    lead_ms: int,
 ) -> None:
     """B25: a postpone's new start (`core.schedule.validate_postpone`; `now` the DB clock) or 422 VALIDATION
     at `body.startAt`: later than the current start (`guardrail.start_not_later`), then admin create's
-    schedule rules (`guardrail.start_not_in_future`, `guardrail.start_too_soon` at 15 minutes, B25a; the
-    registration rule holds for a later start). No cap (the owner, 1 Dec 2026). Checked at the request and
-    again at the approval."""
+    schedule rules (`guardrail.start_not_in_future`, `guardrail.start_too_soon` at the start lead: 15 minutes,
+    B25a; B25e: `lead_ms`, the server's; the registration rule holds for a later start). No cap (the owner,
+    1 Dec 2026). Checked at the request and again at the approval, with the same lead."""
     code = validate_postpone(
-        to_ms(current_start_at), to_ms(new_start_at), to_ms(registration_opens_at), to_ms(now)
+        to_ms(current_start_at),
+        to_ms(new_start_at),
+        to_ms(registration_opens_at),
+        to_ms(now),
+        lead_ms=lead_ms,
     )
     if code == "START_NOT_LATER":
         raise _validation(
             "the new start must be later than the drop's current start",
             (("body", "startAt"), "not later than the current start", code),
         )
-    if code == "START_TOO_SOON":  # B25a plan D2: players get 15 minutes' notice of the new start
+    if code == "START_TOO_SOON":  # B25a plan D2: players get notice of the new start; B25e: the server's lead
+        lead = _lead_words(lead_ms)
         raise _validation(
-            "the new start must be at least 15 minutes away",
-            (("body", "startAt"), "at least 15 minutes ahead", code),
+            f"the new start must be at least {lead} away",
+            (("body", "startAt"), f"at least {lead} ahead", code),
         )
     if code != "OK":
-        _check_schedule(registration_opens_at, new_start_at, now, "body")
+        _check_schedule(registration_opens_at, new_start_at, now, "body", lead_ms=lead_ms)
         raise RuntimeError(f"unhandled postpone check {code}")  # pragma: no cover - _check_schedule raised
 
 

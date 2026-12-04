@@ -150,6 +150,54 @@ def test_validate_schedule(opens: int, start: int, expected: str) -> None:
     assert validate_schedule(opens, start, NOW) == expected
 
 
+MINUTE = 60_000
+
+
+@pytest.mark.parametrize(
+    ("lead", "start", "expected"),
+    [
+        (MINUTE, NOW + MINUTE, "OK"),  # B25e: a test environment's 1-minute lead, exactly
+        (MINUTE, NOW + MINUTE - 1, "START_TOO_SOON"),  # 59 999 ms: under a minute
+        (MINUTE, NOW + 5 * MINUTE, "OK"),  # the owner's 5-minute test drop
+        (MINUTE, NOW, "START_NOT_IN_FUTURE"),  # the start rule still comes first
+        (90_000, NOW + 90_000, "OK"),  # any lead, not only whole minutes
+        (90_000, NOW + 89_999, "START_TOO_SOON"),
+        (LEAD, NOW + 5 * MINUTE, "START_TOO_SOON"),  # production's 15 minutes refuse the 5-minute drop
+        (0, NOW + 1, "OK"),  # no lead: only "in the future" is left
+    ],
+)
+def test_validate_schedule_takes_the_lead(lead: int, start: int, expected: str) -> None:
+    """B25e: the lead is the caller's (the server's `MIN_START_LEAD_S`); the default stays 15 minutes."""
+    assert validate_schedule(NOW - HOUR, start, NOW, lead_ms=lead) == expected
+
+
+def test_the_default_lead_is_still_15_minutes() -> None:
+    for start in (NOW + LEAD - 1, NOW + LEAD):
+        assert validate_schedule(NOW - HOUR, start, NOW) == validate_schedule(
+            NOW - HOUR, start, NOW, lead_ms=MIN_START_LEAD_MS
+        )
+    soon = NOW + 10 * MINUTE  # the drop's current start
+    for new_start in (NOW + LEAD - 1, NOW + LEAD):
+        assert validate_postpone(soon, new_start, OPENS, NOW) == validate_postpone(
+            soon, new_start, OPENS, NOW, lead_ms=MIN_START_LEAD_MS
+        )
+
+
+@pytest.mark.parametrize("bad", [1.0, "60000", True, None])
+def test_the_lead_must_be_an_int(bad: object) -> None:
+    with pytest.raises(TypeError):
+        validate_schedule(NOW - HOUR, NOW + HOUR, NOW, lead_ms=bad)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        validate_postpone(CURRENT, CURRENT + 1, OPENS, NOW, lead_ms=bad)  # type: ignore[arg-type]
+
+
+def test_a_negative_lead_is_a_caller_bug() -> None:
+    with pytest.raises(ValueError, match="lead_ms"):
+        validate_schedule(NOW - HOUR, NOW + HOUR, NOW, lead_ms=-1)
+    with pytest.raises(ValueError, match="lead_ms"):
+        validate_postpone(CURRENT, CURRENT + 1, OPENS, NOW, lead_ms=-1)
+
+
 DEADLINE = NOW + 2 * HOUR
 
 
@@ -374,6 +422,21 @@ def test_validate_postpone_keeps_admin_creates_schedule_rules(
     current: int, new_start: int, expected: str
 ) -> None:
     assert validate_postpone(current, new_start, current - 2 * HOUR, NOW) == expected
+
+
+@pytest.mark.parametrize(
+    ("lead", "new_start", "expected"),
+    [
+        (MINUTE, NOW + 5 * MINUTE, "OK"),  # B25e: a 1-minute lead takes a new start 5 minutes out
+        (MINUTE, NOW + MINUTE, "OK"),
+        (MINUTE, NOW + MINUTE - 1, "START_TOO_SOON"),
+        (LEAD, NOW + 5 * MINUTE, "START_TOO_SOON"),  # 15 minutes refuse it
+    ],
+)
+def test_validate_postpone_takes_the_lead(lead: int, new_start: int, expected: str) -> None:
+    """B25e: the postpone's new start (its request and its approval) uses the same lead as admin create."""
+    current = NOW + 30_000  # the drop's start comes in 30 s
+    assert validate_postpone(current, new_start, current - HOUR, NOW, lead_ms=lead) == expected
 
 
 def test_validate_postpone_registration_rule_holds_for_a_later_start() -> None:

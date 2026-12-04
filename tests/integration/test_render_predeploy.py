@@ -324,11 +324,13 @@ def test_a_migrations_own_refusal_says_deploy_between_drops(
 
 def test_a_staging_product_makes_a_valid_drop(render_like: dict[str, str], migrated: dict[str, Any]) -> None:
     """`tools/staging_drops.py`: its product passes the database's CHECKs, and a drop made from it with its
-    body passes the drops service's own draft checks (the product exists and has an image)."""
+    body passes the drops service's own draft checks (the product exists and has an image). B25e: its shortest
+    start, with staging's 1-minute lead (render.yaml's `drop-staging-admin` `MIN_START_LEAD_S`, held by
+    `tests/unit/test_render_blueprint.py`); the body and the check read the same database clock."""
     from app.modules.admin.schemas import AdminDropCreateIn
     from app.modules.drops import service as drops
     from app.shared.db import db_now_ms
-    from tools.staging_drops import add_product, drop_body, product_row
+    from tools.staging_drops import MIN_START_IN, add_product, drop_body, product_row
 
     row = product_row(
         name="Galaxy A17", cost_etb=33_000, image="https://cdn.example/a17.webp", category="PHONE",
@@ -346,8 +348,9 @@ def test_a_staging_product_makes_a_valid_drop(render_like: dict[str, str], migra
         try:
             async with engine.begin() as sa:
                 now = await db_now_ms(sa)  # the database's clock, as the API's create uses
-                spec = AdminDropCreateIn.model_validate(drop_body(row["id"], start_in_min=40, now=now)).spec()
-                return await drops.create_draft(sa, spec, now)
+                body = drop_body(row["id"], start_in_min=MIN_START_IN, now=now)
+                spec = AdminDropCreateIn.model_validate(body).spec()
+                return await drops.create_draft(sa, spec, now, lead_ms=60_000)
         finally:
             await engine.dispose()
 

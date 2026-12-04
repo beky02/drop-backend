@@ -1,5 +1,33 @@
 # Contract changelog
 
+## 0.13.40 — 2026-12-04
+Patch bump (after B28a's 0.13.39). B25e (4 Dec 2026; the owner's ask in /pm's session: a test drop on staging should
+be able to start about 5 minutes after it is made): **the start lead is the server's setting, 15 minutes by default
+and never less in production.** Not breaking: no operation, field, status, `ErrorCode`, WS event, migration or golden
+change; descriptions only. Production is unchanged (15 minutes; it refuses to start with less).
+- **Admin create (`AdminDropCreate`'s schedule), publish (and its 409) and the postpone (its request, its approval
+  and its `startAt`):** "at least 15 minutes away" now reads "at least the server's start lead away: 15 minutes by
+  default and never less in production; a test environment may set it shorter, down to 1 minute". The approval
+  re-checks with the server's lead (the same setting). `guardrail.start_too_soon` (422) and publish's 409
+  `INVALID_STATE` are unchanged; their `detail` names the lead the server uses ("at least 1 minute" on such a test
+  environment). The 15-minute reminder and DROP_STARTING still go once, as their window opens 15 minutes before
+  the start, to who has joined by then: a drop published less than 15 minutes ahead reminds nobody who joins after
+  its publish, and one published less than 10 minutes ahead (or a postpone's new start that close) reminds nobody.
+- **The ingress paragraph (info, folded in from B28a's review):** labelled production's as a whole, and the two
+  sentences that point at it (CORS: "the ingress's own answers", rate limits: "at the ingress") say so too. Staging
+  has no such ingress: none of its answers (the encoded-path 400, the 16 KiB 413, the per-address 429, the
+  allowlist 403) comes from one there; a 502 or 504 from the host in front of staging is a lost answer too. Nothing
+  changes in production.
+- **ws-events (the top description; drop-frontend's question, F71 L6 / F12i N3):** on one socket, nothing newer than
+  a `sub`'s answer (its snapshot, or its lobby) comes before it: messages for that drop that arrive while the server
+  reads it are held and sent after it, without the bids and `you` it already covers. A lifecycle message or
+  `registered` count the answer already reflects may still follow it: apply it as always (applying it again is
+  harmless). Per socket, not across a replaced one. The gateway already works this way; the contract now says it.
+- **Frontend:** nothing to build. The mini-app never creates, publishes or postpones drops, and a drop's countdown
+  reads `startAt` whatever the lead (on staging a drop may now go from published to live in minutes). No contract
+  request is answered; F71 L6 / F12i N3 is answered by the ws-events bullet (nothing to build). **Sync 0.13.40:** generated types unchanged (descriptions only); marks unchanged (B21h 1, B23f 1).
+  B21j's planned bump moves to 0.13.41.
+
 ## 0.13.39 — 2026-12-04
 Patch bump (after B31a's 0.13.38). B28a (4 Dec 2026; the owner's decision in /pm's session: the admin API must be
 reachable at a normal https URL on staging, not only through an SSH tunnel): **staging serves the admin endpoints

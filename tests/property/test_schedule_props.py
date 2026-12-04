@@ -164,6 +164,18 @@ def test_schedule_rules_are_the_start_lead_and_the_order(opens: int, start: int,
 
 
 @PROPERTY
+@given(_MS, _MS, _MS, st.integers(0, 10**9))
+def test_schedule_passes_exactly_at_the_lead(opens: int, start: int, now: int, lead: int) -> None:
+    """B25e: with any lead (the server's setting), a schedule passes exactly when the start is in the
+    future, at least `lead` away, and registration opens before it; a later start (a postpone) keeps it
+    valid."""
+    ok = start > now and start - now >= lead and opens < start
+    assert (validate_schedule(opens, start, now, lead_ms=lead) == "OK") is ok
+    if ok:
+        assert validate_postpone(start, start + 1, start - 1, now, lead_ms=lead) == "OK"
+
+
+@PROPERTY
 @given(_MS, st.integers(1, 10**12), _MS)
 def test_a_later_start_keeps_a_valid_schedule(start: int, later: int, now: int) -> None:
     """A postpone only moves the start later: a schedule valid at `now` stays valid for any later start, so

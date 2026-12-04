@@ -144,7 +144,9 @@ guard.
 - **The schedule's lead** (B25a plan D2): admin create's `startAt`, publish and a postpone's new start need **15
   minutes** (`core.schedule.MIN_START_LEAD_MS`; 30 before, the gate's window): players' notice, since the 15-minute
   reminder sends between T−15 and T−10. `registrationOpensAt` only has to be before the start (the T−30 rule
-  went with the gate; a join stays open while LIVE, ADR-019).
+  went with the gate; a join stays open while LIVE, ADR-019). B25e (the owner, 4 Dec 2026): the lead is a setting,
+  `MIN_START_LEAD_S`, 900 s by default and never less in production; a test environment may go down to 60 s
+  (staging's admin service: 60), where a drop that close gets no 15-minute reminder.
 - The worker still sends the refund notice for a `drop.postponed` event written before the deploy, and the gate's
   SMS lines stay to render such a row (to remove before launch).
 

@@ -295,8 +295,11 @@ Replace the hosts with your services' URLs.
 - [ ] **A demo drop from start to close.**
   1. Add a product and a drop: from Postman (B29, see [From Postman](#from-postman)), or in the worker's
      **Shell** (`tools/staging_drops.py`), below. In the Shell the product goes in as the database's owner; the
-     drop goes through the admin API, with the default terms, and is published. The start must be at least 20
-     minutes away (the server wants 15 since B25a).
+     drop goes through the admin API, with the default terms, and is published. It starts 6 minutes later by
+     default (B25e; `--start-in` takes 3 or more): the server's start lead is the floor, 1 minute on staging
+     (render.yaml's `MIN_START_LEAD_S` on `drop-staging-admin`; production keeps 15 minutes). If the admin service
+     still runs code from before B25e, the tool prints its 422 ("at least 15 minutes"): use `--start-in 20` until
+     it is deployed.
      ```bash
      python -m tools.staging_drops product --name "Galaxy A17" --cost-etb 33000 --image https://<an image URL>
      ```
@@ -311,7 +314,7 @@ Replace the hosts with your services' URLs.
      export ADMIN_API_URL='https://<the host on drop-staging-admin's page>'
      ```
      ```bash
-     python -m tools.staging_drops drop --product <the id> --start-in 20
+     python -m tools.staging_drops drop --product <the id> --start-in 6
      ```
      ```bash
      python -m tools.staging_drops list
@@ -370,10 +373,19 @@ mini-app's API answers `404` to every `/v1/admin/*` path; the admin service answ
    test script saves it as `productId`. Products are never changed or removed through the API: for a mistake,
    add a new one. `GET {{baseUrl}}/v1/admin/products` lists them, newest first.
 5. **Create the drop:** `POST {{baseUrl}}/v1/admin/drops` with the default terms in the collection's body
-   (`GET /config` `defaultDrop`). Set `startAt` at least 15 minutes ahead (B25a; 30 before) and
-   `registrationOpensAt` before it (now is fine), both UTC with milliseconds, e.g. `2026-12-02T15:00:00.000Z`. The collection's
-   pre-request script fills `{{startAt}}` (40 minutes from now) and `{{registrationOpensAt}}` (now) at each send;
-   for another start, type the time in the body instead of `{{startAt}}`. `201` is a
+   (`GET /config` `defaultDrop`). Set `startAt` at least the server's start lead ahead (B25e: 1 minute on
+   staging, render.yaml's `MIN_START_LEAD_S` on `drop-staging-admin`; 15 minutes in production and wherever it
+   isn't set) and `registrationOpensAt` before it (now is fine), both UTC with milliseconds, e.g.
+   `2026-12-02T15:00:00.000Z`. The collection's pre-request script fills `{{startAt}}` (**`startInMinutes`**
+   from now: 6 by default, so the drop starts about 5 minutes after you publish it; change it in the collection's
+   **Variables**) and `{{registrationOpensAt}}` (now) at each send; for another start, type the time in the body
+   instead of `{{startAt}}`. Re-import the collection after B25e (or edit the create's pre-request script). A
+   start the server finds too soon answers `422` `guardrail.start_too_soon`, and its `detail` names the lead
+   ("at least 1 minute away"). **A short drop sends no 15-minute reminder SMS and no "starting soon" inbox
+   row to anyone who joins after you publish it:** both go once, as their window opens 15 minutes before the
+   start, to who has joined by then (a drop published less than 10 minutes ahead gets none at all). To test them,
+   set `startInMinutes` to 20 or more, publish at once, and have the testers join before the last 15 minutes.
+   `201` is a
    DRAFT; the test script saves `dropId`. It starts at its time however many joined (no funding gate since B25a).
    Since B26c (contract 0.13.36) every phase in the body has its `kind` and the body has no `maxDurationS` or
    `minRegistrations` (both refused, 422): **re-import the collection after that deploy**, a saved old request
@@ -499,6 +511,18 @@ any other host is refused with `422 product.image_host`. Production requires the
         loopback one keeps answering through the tunnel, which does no harm.
      5. If you use `tools/staging_drops.py drop` or `list` in the worker's Shell: `export ADMIN_API_URL=<admin
         URL>` first (the smoke checklist's demo drop).
+   - **B25e** (a short start lead for test drops, contract 0.13.40; no migration), once:
+     1. Push, then **Blueprints → your Blueprint → Manual Sync**: it adds `MIN_START_LEAD_S=60` to
+        `drop-staging-admin` only (not to a group, so no other service changes).
+     2. **Deploy `drop-staging-admin`** (Manual Deploy → Deploy latest commit), if the sync didn't already. It
+        moves no drop and holds no socket, so any time is fine. Its log: start-up as usual.
+     3. Postman: re-import `docs/postman/drop-staging-admin.postman_collection.json` (keep `baseUrl` and the
+        token), or edit the create's pre-request script by hand. Then **2. Create a drop** and **3. Publish it**
+        within 5 minutes: the drop starts 6 minutes after the create.
+     4. The worker and the gateway need nothing now; they take this code at their next deploy (between drops, as
+        always). `tools/staging_drops.py`'s new default (6 minutes) arrives with the worker.
+     5. **With 5-minute drops, the deploy rule needs care:** "none starting within 30 minutes" can stop being true
+        a minute after you checked. Make no test drop while you deploy the worker or the gateway.
    - Every later migration: read its task's report for the deploy note before you deploy.
 5. **Rolling back:** each service's **Events** page has **Rollback** to an earlier deploy. Roll back the code,
    never the database. Older code runs on a newer schema: the API and the gateway start when the database is

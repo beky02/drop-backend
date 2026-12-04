@@ -671,11 +671,13 @@ def postpone_problem(status: str, start_at: datetime, now: datetime) -> ProblemE
 
 
 async def postpone(
-    conn: AsyncConnection, drop: DropForLifecycle, now: datetime, start_at: datetime
+    conn: AsyncConnection, drop: DropForLifecycle, now: datetime, start_at: datetime, *, lead_ms: int
 ) -> CommandResult:
     """Apply an approved postpone (B25, ADR-020 §5) to `drop` (locked by `lock`; `now` read after the drop and
     approval locks, the raw DB clock). Checked again here: SCHEDULED, its start not come (409), and the new
-    start (422: later than the current one, admin create's schedule rules); a refusal rolls the caller's
+    start (422: later than the current one, admin create's schedule rules with `lead_ms`, the server's start
+    lead, B25e: the same setting the request checked, read now, not stored with the request); a refusal rolls
+    the caller's
     transaction back and leaves the request PENDING. Then the drop stays SCHEDULED at `start_at`, its first
     start kept, and outbox `postponed` with the new start. **No money moves**: no ledger row, no registration
     or wallet touched (entries carry over, O6). On the `drops` topic it is `drop.rescheduled` (B31a: the API's
@@ -687,7 +689,7 @@ async def postpone(
     problem = postpone_problem(drop.status, drop.start_at, now)
     if problem is not None:
         raise problem
-    check_postpone_start(drop.start_at, drop.registration_opens_at, start_at, now)
+    check_postpone_start(drop.start_at, drop.registration_opens_at, start_at, now, lead_ms=lead_ms)
     first = await move_start(conn, drop.id, start_at, now)
     payload: dict[str, JsonValue] = {
         "type": "postponed",

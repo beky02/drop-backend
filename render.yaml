@@ -140,6 +140,10 @@ services:
           property: connectionString
       - key: SMS_MODE # set explicitly: the admin surface serves no login and sends nothing
         value: sink
+      # B25e: a test drop may start a minute after it is made (production keeps 15 minutes and refuses less). On
+      # this service only: only the admin surface creates, publishes and postpones drops
+      - key: MIN_START_LEAD_S
+        value: "60"
 
   # The drop engine and the arq worker (B28a: the admin surface moved to drop-staging-admin). The pre-deploy
   # creates the app roles and migrates.

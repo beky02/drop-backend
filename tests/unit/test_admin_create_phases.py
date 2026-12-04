@@ -14,6 +14,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.core.schedule import MIN_START_LEAD_MS
 from app.modules.admin.schemas import AdminDropCreateIn
 from app.modules.drops.interface import create_draft
 from app.shared.errors import ProblemError
@@ -71,7 +72,7 @@ def test_one_kind_per_phase_or_a_422() -> None:
     bad = replace(spec, kinds=("WARMUP", "FINAL"))
     no_db = cast(AsyncConnection, None)
     with pytest.raises(ProblemError) as caught:
-        asyncio.run(create_draft(no_db, bad, spec.start_at))
+        asyncio.run(create_draft(no_db, bad, spec.start_at, lead_ms=MIN_START_LEAD_MS))
     assert caught.value.status == 422
     assert caught.value.extra["errors"] == [
         {

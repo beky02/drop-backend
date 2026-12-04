@@ -34,7 +34,9 @@ def test_the_drop_body_passes_the_apis_model_and_guardrails() -> None:
     drops._check_ladder(spec.ladder_santim, spec.entry_fee_santim)
     drops._check_phases(spec.phases, "phases")
     assert validate_phase_kinds(spec.kinds) == ("OK", None)
-    drops._check_schedule(spec.registration_opens_at, spec.start_at, NOW, "startAt")
+    drops._check_schedule(
+        spec.registration_opens_at, spec.start_at, NOW, "startAt", lead_ms=MIN_START_LEAD_MS
+    )
     assert (
         body["startAt"] == "2026-12-02T09:40:00.000Z"
         and body["registrationOpensAt"] == "2026-12-02T09:00:00.000Z"
@@ -51,19 +53,39 @@ def test_no_min_registrations_flag() -> None:
     assert caught.value.code == 2  # argparse: an unknown argument
 
 
-@pytest.mark.parametrize("start_in", [0, 14, 19])
+@pytest.mark.parametrize("start_in", [-5, 0, 1, 2])
 def test_a_start_too_soon_is_refused_here(start_in: int) -> None:
-    with pytest.raises(StagingError, match="at least 20"):
+    with pytest.raises(StagingError, match=r"at least 3 minutes \(the server's start lead is the floor"):
         drop_body(PRODUCT, start_in_min=start_in, now=NOW)
 
 
-def test_the_shortest_start_passes_the_servers_lead() -> None:
-    """B25a: the server wants 15 minutes (`core.schedule.MIN_START_LEAD_MS`); the tool asks 5 more for the
-    request and the publish, and its shortest start passes the guardrails."""
-    assert staging_drops.MIN_START_IN * 60_000 >= MIN_START_LEAD_MS + 5 * 60_000
+def test_the_shortest_start_passes_stagings_lead() -> None:
+    """B25e: staging's lead is 1 minute (render.yaml's `drop-staging-admin` `MIN_START_LEAD_S`, held by
+    `tests/unit/test_render_blueprint.py`); the tool asks the lead plus its 90 s HTTP timeout (a sleeping
+    admin service takes about a minute to wake before the create), so the publish still has the lead, and its
+    shortest start passes the guardrails."""
+    staging_lead_ms = 60_000
+    # concurrency-clock MINOR 2: the publish still has the lead left after a cold service's full timeout
+    assert staging_lead_ms + staging_drops.HTTP_TIMEOUT_S * 1000 <= staging_drops.MIN_START_IN * 60_000
     body = drop_body(PRODUCT, start_in_min=staging_drops.MIN_START_IN, now=NOW)
     spec = AdminDropCreateIn.model_validate(body).spec()
-    drops._check_schedule(spec.registration_opens_at, spec.start_at, NOW, "startAt")
+    drops._check_schedule(spec.registration_opens_at, spec.start_at, NOW, "startAt", lead_ms=staging_lead_ms)
+
+
+def test_the_default_start_is_six_minutes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B25e: the owner's ~5-minute test drop without a flag; a server still at 15 minutes answers 422, which
+    the tool prints as it is."""
+    seen: dict[str, Any] = {}
+
+    def fake_drop(args: Any, environ: Any) -> None:
+        seen["start_in"] = args.start_in
+
+    monkeypatch.setattr(staging_drops, "_drop", fake_drop)
+    monkeypatch.setenv("DROP_ENV", "staging")
+    assert staging_drops.main(["drop", "--product", str(PRODUCT)]) == 0
+    assert seen["start_in"] == staging_drops.DEFAULT_START_IN == 6
+    body = drop_body(PRODUCT, start_in_min=staging_drops.DEFAULT_START_IN, now=NOW)
+    assert body["startAt"] == "2026-12-02T09:06:00.000Z"
 
 
 def test_the_product_row_is_integer_santim_and_https() -> None:

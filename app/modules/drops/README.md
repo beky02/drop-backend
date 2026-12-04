@@ -44,8 +44,9 @@ publishes (publish checks only that it has an image; B29 security NIT 8).
   `type` `guardrail.<rule>`. Times are floored to the millisecond (0003 CHECKs). The drop is inserted as DRAFT,
   each phase stored with its `kind`; B26c (B25c folded): `max_duration_s` takes the column's default (unused
   since B26a) and `min_registrations` is 0 (decides nothing since B25a): admin create takes neither.
-- `lock_for_publish` (`FOR UPDATE`), then `publish(conn, drop, now)`: DRAFT → SCHEDULED, only while `start_at` is
-  at least 15 minutes away (B25a) and the product has an image (else 409 `INVALID_STATE`). The guardrails run
+- `lock_for_publish` (`FOR UPDATE`), then `publish(conn, drop, now, *, lead_ms)`: DRAFT → SCHEDULED, only while
+  `start_at` is at least the start lead away (B25e: `MIN_START_LEAD_S`, 15 minutes by default and never less in
+  production; B25a) and the product has an image (else 409 `INVALID_STATE`). The guardrails run
   again (B26c: so a DRAFT made before B26c with 6–8 phases or a reset over an hour is refused), and the stored kinds
   (`core.schedule.validate_stored_kinds`: a DRAFT made before B26c has none and is named by count, as served;
   a partial set is refused). The outbox gets
@@ -104,10 +105,14 @@ caller bug). A join and a cancel write none.
   unlocked.
 - `peek_for_command`: status and deadline with the DB clock, unlocked (an admin's request; the approval re-checks
   under the lock). `admin_view`: any drop for admin responses.
-- Publish needs `start_at` at least 15 minutes away (409 `INVALID_STATE`); create and a postpone's new start need
-  the same (422 `guardrail.start_too_soon`), and create `registrationOpensAt < startAt` (B25a plan D2:
-  `core.schedule.MIN_START_LEAD_MS`, players' notice; B07's 30 minutes and the T−30 registration rule,
-  `guardrail.registration_after_funding_gate`, were the funding gate's, which B25a removed).
+- Publish needs `start_at` at least the start lead away (409 `INVALID_STATE`); create and a postpone's new start
+  (its request and its approval) need the same (422 `guardrail.start_too_soon`), and create
+  `registrationOpensAt < startAt` (B25a plan D2: `core.schedule.MIN_START_LEAD_MS`, 15 minutes, players' notice;
+  B07's 30 minutes and the T−30 registration rule, `guardrail.registration_after_funding_gate`, were the funding
+  gate's, which B25a removed). B25e: the lead is a required `lead_ms` on `create_draft`, `publish` and
+  `check_postpone_start` (and `lifecycle.postpone`), which the admin router takes from `MIN_START_LEAD_S`
+  (`Settings.min_start_lead_ms`: 900 s by default and never less in production; dev, test and staging down to
+  60 s, staging's admin service 60). The texts name it ("at least 1 minute").
 - Migration 0005: `funding_checked_at` (the old gate's mark; written by nothing since B25a), `phase_soon_index`,
   `cancel_reason` (only on a CANCELLED drop), and
   `drops_status_guard`: only the TDD §3.2 transitions (no POSTPONED → SCHEDULED; finals never go back to LIVE).
