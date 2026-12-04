@@ -1087,8 +1087,9 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   retry answers 401, as today. Told 3 Dec 2026 (their PM noted it word for word; built with their 0.13.36 sync
   after the merge) — B16g report §6 item 2, CHANGELOG 0.13.37 — before F63's follow-up ships
 - [ ] drop-frontend syncs contract 0.13.38 (B31a, merged `5810133`, after B16g's 0.13.37; a patch, descriptions
-  only) and moves its request 025 (`requested_by: F64`, still `proposed` in their tree on 4 Dec 2026) to
-  `accepted` (B31a's plan, auto-approved 4 Dec) and then `in-contract` (the merge). The front matter is theirs to
+  only). Their request 025 is `in-contract` (their `0a93f6eb`, 4 Dec 2026); F71 syncs 0.13.38 on lane A after
+  F66b, which brings a non-final drop's read down to 60 s in the app and drops it on `postponed`, `started`,
+  `closed` and `cancelled`; F71 lets the event's own fields win over a stale re-read (their PM, 4 Dec 2026). The front matter is theirs to
   move (contract-keeper NIT 9). **Mini-app:** nothing to build; keep applying a socket event's own fields. An
   admin's or the engine's change (publish, postpone, cancel, pause, resume, start, close) ends the server's shared
   copies of the detail, by-code and every list page within about a second. The end is sent just before the drop's
