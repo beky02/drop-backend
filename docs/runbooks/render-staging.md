@@ -398,7 +398,8 @@ any other host is refused with `422 product.image_host`. Production requires the
      ```
      Then `unset PGPASSWORD` and remove your address again (the Blueprint keeps the list empty). The dump holds
      team phone numbers: keep it out of this checkout (`.gitignore` refuses `*.dump` anyway).
-3. **Push**, then deploy **the worker, then the gateway, then the API and the admin service**: Manual Deploy on each, waiting for
+3. **Push**, then deploy **the worker, then the gateway, then the API and the admin service**: Manual Deploy on
+   each, waiting for
    **Live**. A release's own deploy note wins over this order (step 4). The API and the gateway wait up to
    5 minutes for the worker's migration. If they're deployed first, they fail without replacing the running
    version. Once the worker is **Live**, watch its log for a minute: no `arq exited`. If arq can't start, the
@@ -414,10 +415,12 @@ any other host is refused with `422 product.image_host`. Production requires the
      the worker and the gateway together, then the API. After the first postpone, a rollback is a forward fix
      only: 0023's downgrade refuses.
    - **B29** (admin products, contract 0.13.33): no migration. Deploy the worker (its admin API serves the
-     route; since B28a, the admin service); the API and the gateway don't change. Since 3 Dec 2026 render.yaml sets `PRODUCT_IMAGE_HOSTS`
+     route; since B28a, the admin service); the API and the gateway don't change. Since 3 Dec 2026 render.yaml
+     sets `PRODUCT_IMAGE_HOSTS`
      (`cms.smcyberzone.com,www.samsungplaza.com.np`, the same hosts as drop-frontend's CSP).
    - **B25a** (no funding gate, contract 0.13.34): no migration. The engine runs in the worker (with arq; the
-     admin API too before B28a), so the worker goes first: deploy it between drops, with no drop starting within 30 minutes (an
+     admin API too before B28a), so the worker goes first: deploy it between drops, with no drop starting within
+     30 minutes (an
      old engine still gates a drop at T−30 until the new worker leads). **Create, publish or postpone nothing**
      until the new worker's log shows `engine_leader_acquired`: while the old instance still leads, a drop
      published 15–30 minutes ahead, or just postponed, would be gated at once and its entries refunded. Then
@@ -476,8 +479,8 @@ any other host is refused with `422 product.image_host`. Production requires the
         `drop-staging-admin` and links both groups to it, the private group's secret files included. Its first
         deploy waits for the database like the API's; nothing else changes.
      2. Check it: `curl -s https://<admin URL>/healthz` → `{"status":"ok"}` (the smoke checklist's admin item).
-        If its log says `secret files missing`, the files didn't reach it: open **drop-staging-private → Linked
-        services**, check `drop-staging-admin` is listed, and deploy it again.
+        If its log says `secret files missing`, the files didn't reach it: check on the `drop-staging-private`
+        group's page that `drop-staging-admin` is among the services it is linked to, then deploy it again.
      3. Set Postman's `baseUrl` to its URL ([From Postman](#from-postman), step 3).
      4. **Deploy the worker, between drops** (no drop LIVE or PAUSED, none starting within 30 minutes: its engine
         restarts). The new worker no longer runs the admin API on its loopback; until it is deployed, the old
@@ -513,7 +516,8 @@ Rotate **between drops**: the processes still running hold the old values until 
   **`RATE_LIMIT_KEY_SECRET`** (same group): rotating it only resets the rate-limit windows. Redeploy the API, the
   admin service and the worker after either. The gateway's own copies are never used.
 - **The keys:** run `make staging-secrets` again with `--dir` set to a new empty folder. Replace the five secret
-  files and redeploy the API, the admin service and the worker. Players' access tokens stop working (they last 15 minutes); the app
+  files and redeploy the API, the admin service and the worker. Players' access tokens stop working (they last
+  15 minutes); the app
   refreshes them.
 - **An admin token** lives at most an hour (`ADMIN_TOKEN_MAX_TTL_S=3600`), 15 minutes by default. Keep it in a
   shell variable, never in a file, a chat or a ticket. A second admin, for two-admin approvals, signs with
@@ -525,8 +529,9 @@ Rotate **between drops**: the processes still running hold the old values until 
 
   **If a token leaks** (pasted somewhere, a shared Postman workspace, a screenshot), it works from anywhere until
   it expires (B28a: no VPN or allowlist). To stop it at once, end every admin token: run `make staging-secrets`
-  into a new folder, replace only `admin_es256.pub` in `drop-staging-private`, and deploy **the admin service**
-  (only it checks admin tokens). Sign new tokens with the new `laptop-only/admin_es256.pem`.
+  with `--dir` set to a new empty folder, replace only the secret file `admin_es256.pub` in `drop-staging-private`
+  with the new one, and deploy **the admin service** (the only service that serves admin routes). Sign new tokens
+  with the new folder's `laptop-only/admin_es256.pem` from then on.
 
 ## Troubleshooting
 
@@ -558,8 +563,8 @@ Rotate **between drops**: the processes still running hold the old values until 
 - **`TOPUP_ENABLED`**: telebirr is a later phase. The flag tool refuses it.
 - **Real users and real money.** See the data-law note at the top.
 - **The API's `/docs` and `/openapi.json`** are public on staging, as in dev, and list every route (admin ones
-  included; they answer 404 here). The admin service answers 404 to both. Nothing secret is in them, but a BACKLOG row asks to turn them off outside
-  dev.
+  included; they answer 404 here). The admin service answers 404 to both. Nothing secret is in them, but a BACKLOG
+  row asks to turn them off outside dev.
 
 ## What is different from production
 
