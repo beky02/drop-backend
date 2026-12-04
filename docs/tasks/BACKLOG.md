@@ -622,6 +622,22 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   by file: 10 auth files on `292c2be` (150 passed), the 5 the fixes reach on `4862e8a` (72 passed) (report §3).
   Merged `7f66344`; `make gate` owed (§3), no perf path. No BLOCKER or MAJOR open. Left (§4 No task yet): security
   NITs 3 and 6, concurrency NIT 5's logout and revoke legs and NIT 6's old probe, contract NIT 12
+- [ ] **B31a** — reviews, read-only (no runs, by request): contract-keeper on `e2249b8` 0 BLOCKER, 0 MAJOR,
+  5 MINOR, 9 NIT; concurrency-clock (required: the race, the subscription, across processes) on `fe35ab6` 0, 0,
+  4 MINOR, 9 NIT; security-privacy and ledger-money not on the panel (`{type, dropId}` payloads, no money path).
+  Fixes: `fe35ab6` (contract MINORs 1–5: the earlier list no longer names a postponed `startAt`; a prize's end and
+  a winner's handle are named among what stays N; "about a second after"; CHANGELOG's frontend line gives the
+  outage bound and both staging redeploys. NITs 1–8, including `RELAY_IDLE_MS` capped at 500), not re-read by
+  contract-keeper. `a7c510b` (concurrency MINORs 1–4: `_store`'s stale rule documented as defensive and tested
+  directly; the pre-start ask asserts `drops`; tests for a stale takeover and a waiter's own stale read; the
+  never-joins test can't hang. NITs 1, 2 (the waiters of a stale read re-gather: one read, not one each), 3 (the
+  `drops` row before the socket event in all six changes) and 6), not re-read by concurrency-clock. Runs
+  (Testcontainers only, AC power): `make check` on `e2249b8` 5,007 passed, 1 skipped; on `a7c510b` 5,014 passed,
+  1 skipped; `make openapi` drift OK on both. Slow by file: 10 files on `e2249b8` (259 passed, load 15–16), the
+  same plus the 5 that the moved close/cancel rows reach on `a7c510b` (279 passed, load 18).
+  `tools/timing_scan.py`: nothing unlisted (report §3). Merged `5810133`; `make gate` and `make perf AB=main`
+  owed (§3). No BLOCKER or MAJOR open. Left: contract NIT 9 (request 025's front matter, drop-frontend's: §2's
+  0.13.38 row); concurrency NIT 4 (§3's perf row decides), NITs 5, 7, 8 (§4 No task yet), NIT 9 (§4 B12b)
 ## 2. Waiting on someone outside this repo
 
 - [ ] The owner's admin UI design (3 Dec 2026, to drop-frontend: "do not worry about the admin for now, i will
@@ -1070,6 +1086,20 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   B23f 1 stay). **Deploy:** none on their side; until every API runs 0.13.37 (staging: after the next redeploy) a
   retry answers 401, as today. Told 3 Dec 2026 (their PM noted it word for word; built with their 0.13.36 sync
   after the merge) — B16g report §6 item 2, CHANGELOG 0.13.37 — before F63's follow-up ships
+- [ ] drop-frontend syncs contract 0.13.38 (B31a, merged `5810133`, after B16g's 0.13.37; a patch, descriptions
+  only) and moves its request 025 (`requested_by: F64`, still `proposed` in their tree on 4 Dec 2026) to
+  `accepted` (B31a's plan, auto-approved 4 Dec) and then `in-contract` (the merge). The front matter is theirs to
+  move (contract-keeper NIT 9). **Mini-app:** nothing to build; keep applying a socket event's own fields. An
+  admin's or the engine's change (publish, postpone, cancel, pause, resume, start, close) ends the server's shared
+  copies of the detail, by-code and every list page within about a second. The end is sent just before the drop's
+  socket event, so a re-read on the event is fresh in the common case. The bound is "usually about a second, up to
+  5 s": while the server can't hear changes, a Detail can still get a copy up to 5 s old and keep it for the app's
+  10 minutes (whether a SCHEDULED drop's answer lives that long is their call). Still up to N: counts, a LIVE
+  drop's `deadlineAt`, a `joinOpen` that turns with time, a prize's end and a winner's handle (the last two are
+  theirs to ask: §4 No task yet). **Types and marks:** doc comments only on the three drop reads (CHANGELOG
+  0.13.38: descriptions only). **Staging:** F64's smoke keeps reading past the shared age (6 s) until both
+  `drop-staging-api` and `drop-staging-worker` run B31a (§3's staging row). /pm tells their PM at the merge —
+  B31a report §6 item 2, CHANGELOG 0.13.38 — before F64's smoke drops its 6 s wait
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -1635,6 +1665,17 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `refund_without_cancel`, which would page through Sentry; a finding is a data question for the owner, not a code
   bug by itself. render-staging.md has no invariants step (assumed: `make invariants` from the worker's Shell) —
   B12c report §6 item 1 — closes at the owner's redeploy
+- [ ] **B31a, at its staging deploy** (contract 0.13.38, no migration; in the one push with the pending B29 + B25a +
+  B30 + B31 + B25d + B26c + B12c + B12d + B16g redeploy): both `drop-staging-api` (the subscription) and
+  `drop-staging-worker` (the admin surface and the engine, which write the four new `drops` rows) must run it, in
+  either order (assumed: nothing old reads the new types, and the notifications worker ignores them). After both,
+  and after B31's curl check: read a SCHEDULED test drop's Detail anonymously (`GET /v1/drops/{id}`, no token) so a
+  copy is held, postpone the drop from the admin surface, and read it again anonymously within a second. Expect
+  the new `startAt`, `postponedFromStartAt` set and no `age` header. A stale answer means the API's subscription
+  isn't up: look for the `live_feed_*` lines in the API's log. One more Redis connection per public API process
+  (Render Key Value's connection limit not checked, plan §7). render-staging.md has no B31a note (assumed none
+  needed). Then drop-frontend's F64 smoke can drop its 6 s wait (§2) — B31a report §6 item 3 — closes at the
+  owner's check
 - [ ] **B28** (merged `40fe5cd`): `make gate` owed at the owner's word. DRY=1 on `5651442` picked 3 of 181 slow files
   (14 tests), no perf path; since then `test_otp_api.py` and the auth importers joined the selection. Command:
   `make gate DIFF=40fe5cd^1..40fe5cd`, or extend the quiet slot to `make gate DIFF=c6e974d..40fe5cd`. AC power, alone —
@@ -1684,7 +1725,8 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   with main. **Reusing the A/B:** the quiet slot's `make perf AB=788b43c` on main after `589980a` reaches these
   tests too (assumed: it runs every perf test, as B30's row says). A neutral result closes this row; otherwise
   `make perf AB=589980a^1`. If it shows a cost: §4 No task yet's `_route_path` row. AC power, `make dev` stopped,
-  alone, after the gate — B31 report §3, §6 — before the demo
+  alone, after the gate. B31a's perf row (below) reaches the same 6 tests: one quiet-slot run on main after B31a's
+  merge closes both — B31 report §3, §6 — before the demo
 - [ ] **B25d** (merged `7d19822`): `make gate` owed at the owner's word (27 Nov 2026). DRY=1 on `af0e56c`: 35 changed
   paths, 180 of 188 slow files (2,975 of 3,013 slow tests: 0024 is a new migration on bid-transaction tables, B13d).
   Ran instead: B25d's §1 row. Command: `make gate DIFF=7d19822^1..7d19822`, or extend the quiet slot to `make gate
@@ -1740,6 +1782,24 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   same range only if nothing, e.g. B12d, merged in between), or extend the quiet slot to `make gate
   DIFF=c6e974d..7f66344` with B12c's `EXTRA`. AC power, `make dev` stopped, alone, never beside B12d's gate — B16g
   report §3, §6 item 1 — before the demo (assumed, as the other gate rows)
+- [ ] **B31a** (merged `5810133`): `make gate` owed at the owner's word (27 Nov 2026). DRY=1 on `a7c510b` (report
+  §3): 156 of 190 slow files, 2,519 of 3,076 slow tests (`tests/_api.py`'s `start_api` gained `drop_feed=`, so
+  every suite that starts the API is reached); perf on the perf paths (the row below); no migration. Ran instead:
+  B31a's §1 row (15 slow files by file, 279 passed). Command: `make gate DIFF=5810133^1..5810133`, or extend the
+  quiet slot to `make gate DIFF=c6e974d..5810133` with the 7 fixture files' `EXTRA=` (B12c, B12d). AC power,
+  `make dev` stopped, alone — B31a report §3, §6 item 1 — before the demo (assumed, as the other gate rows)
+- [ ] **B31a** (merged `5810133`): `make perf AB=main` **required, owed**. Perf paths: `app/entrypoints/api.py` (the
+  drop feed in the lifespan; the stamps in `SharedReadCache`, `app/shared/shared_reads.py`, in front of every
+  route), `app/modules/lifecycle/service.py` (the engine: one `drops` insert more in start, pause, resume and
+  postpone, under the drop lock), `app/modules/live/interface.py` (a re-export). DRY=1 on `a7c510b`: 19 perf tests
+  (`test_b09d_flood` ×2, `test_bid_perf` ×3, `test_bid_wallet_wait` ×4, `test_engine_close_latency` ×2,
+  `test_gateway_fanout_load::test_5000_sockets_50_bids_per_s_p95_under_1s`, `test_join_wallet_wait` ×3,
+  `test_b09b_reconcile` ×2, `test_wallet_wait` ×2). It decides concurrency-clock NIT 4: fold the start's two
+  outbox rows into one insert only if the start's drift moves. **Reusing the A/B:** the quiet slot's `make perf
+  AB=788b43c`, run on main after `5810133`, reaches these tests and B31's (788b43c is before B31's 589980a; assumed:
+  it runs every perf test, as B31's row says). A neutral result closes this row and B31's; otherwise
+  `make perf AB=5810133^1` isolates B31a. AC power, `make dev` stopped, alone, after the gate — B31a report §3,
+  §6 item 1 — before the demo
 - [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
   checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
   Render's database user (if the pre-deploy stops, stop and ask); `ssh -L` into the worker (the dashboard Shell
@@ -2083,6 +2143,11 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   a different chain
 - [ ] /docs and /openapi.json off outside dev (api.py hides them only in production; on staging they list the admin
   routes; pre-existing) — B28 report §6 — with the row above (same file)
+- [ ] Redis ACLs (criterion 3's documented ACL): the API's Redis user needs SUBSCRIBE on `drops` (B31a: each public
+  API process subscribes to the relay's `drops` channel to end its shared drop copies). Without it the feed gets
+  NOPERM and retries with a warning each second, and the copies fall back to N (5 s) with no other sign. Grant
+  it, and add a test or a check that the API's user can subscribe — B31a concurrency-clock NIT 9, report §6 item 4
+  — B12b, with its Redis ACLs
 
 ### B12i (B12d's part B, and its report §6 item 1)
 
@@ -2476,7 +2541,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   refuses an old DRAFT of 6–8. If none was published, a later patch may narrow `kind` to non-null, with
   drop-frontend told — B26c plan D4, report §6 item 2 — the query: the owner, any staging session after the
   redeploy, before launch; the patch: with the next contract change to `Phase`
-- [ ] Evict a drop's shared copies when it changes (drop-frontend's ask, 3 Dec 2026; their formal request follows
+- [x] Evict a drop's shared copies when it changes (drop-frontend's ask, 3 Dec 2026; their formal request follows
   with F64): on publish, postpone, cancel, pause, resume, start and close, drop `/drops/{id}`, `/drops/by-code/{code}`
   and the list keys from B31's `SharedReadCache`. The cache lives in each API process, while admin commands run on
   the admin surface (the worker on Render) and start and close in the engine, so eviction has to cross processes:
@@ -2486,7 +2551,25 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   which must not hold `startAt`, `postponedFromStartAt` or `status` past the socket's `postponed` and lifecycle
   events — B31 follow-up, drop-frontend's F64 smoke — their request 025 arrived 3 Dec 2026 (`../drop-frontend/docs/contract-requests/025-shared-copy-dropped-on-admin-change.md`:
   `requested_by: F64`, proposed, against 0.13.35; one sentence in the Cache-Control rule's shared-reads paragraph,
-  no schema change; their smoke reads past the shared age meanwhile) — [B31a](B31a/spec.md) (spec 4 Dec 2026; started that day)
+  no schema change; their smoke reads past the shared age meanwhile) — **B31a** (merged `5810133`, 4 Dec 2026, contract 0.13.38; built on the `drops` channel, ending every
+  drop-state copy of the process rather than indexing by drop id: plan D1, D2)
+- [ ] Optional: a prize's end (AWARDED → FULFILLED / FORFEITED, `drops/repo.py` `_MARK_CLAIM_ENDED`, the claim
+  flow) ends the drop copies too: a `drops` row (`{type, dropId}`) in the claims transaction, so the detail and the
+  results list follow within about a second (today up to 5 s; `/result` 30). The claims transaction puts
+  ledger-money on the panel; a contract patch takes "a prize's end" out of what stays N — B31a plan D6, report §6
+  item 4 — only if drop-frontend asks (CHANGELOG 0.13.38: "yours to ask"), with the task that takes their request
+- [ ] Optional: `RedisFeed(channels=…)` or a `want()` method (`app/modules/live/feed.py`), so the API's
+  `want_drops` stops leaning on a feed that records a channel asked for while it is down (pinned today by
+  `tests/unit/test_api_drop_feed.py`'s pre-start ask) — B31a concurrency-clock NIT 7, report §6 item 4 — the next
+  task that changes `feed.py`
+- [ ] Optional: `RedisFeed.stop` swallows an outer cancel (it awaits the task it cancelled); use
+  `self._task.cancel(); await asyncio.wait({self._task})`. The gateway's code, now in the API's shutdown too —
+  B31a concurrency-clock NIT 5, report §6 item 4 — with the row above (same file)
+- [ ] Optional: the chaos test's "both gateways' subscriptions" (`tests/chaos/test_chaos.py`, `assert killed and
+  killed[0] >= 2` after `CLIENT KILL TYPE pubsub`) now also counts the API's `drops` subscription (B31a), so one
+  gateway's plus the API's can pass it. Count the gateways' by client name (`CLIENT SETNAME`, then `CLIENT LIST`)
+  — B31a concurrency-clock NIT 8, report §6 item 4 — before §3's B12 `make chaos` run is read as proof, or the
+  next task that touches `tests/chaos`
 - [ ] `tests/concurrency/test_join_live_races.py::_join_paused_after_its_lock`'s stand-in `paused(conn, user_id,
   now)` (line 187) lacks the `safer_play` keyword the join passes to `assert_can_play` since B20c (`60f6058`,
   `registrations/service.py:299`), so `test_live_join_holds_the_drop_exclusively` and

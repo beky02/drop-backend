@@ -3,6 +3,15 @@
 **Status:** proposed 4 Dec 2026 by /pm, from drop-frontend's request 025 (`requested_by: F64`, against 0.13.35) and
 BACKLOG §4's eviction row (B31's follow-up). The owner said start it in /pm's session (4 Dec 2026: "Yes, start it",
 answering "Shall I start the admin-edit fix next?").
+Done: merged into main `5810133` (4 Dec 2026). An admin's or the engine's change to a drop (publish, postpone,
+cancel, pause, resume, start, close) ends every public API process's shared copies of `GET /drops/{dropId}`,
+`GET /drops/by-code/{code}` and every `GET /drops` page within about a second. Each such process subscribes to the
+relay's `drops` channel (`RedisFeed`); each message and each confirmed (re)subscription makes older copies and
+reads in flight stale (never replayed, joined or stored). Start, pause, resume and postpone (`drop.rescheduled`)
+gained their `drops` rows, written before the socket event in all six lifecycle changes. While the channel is down
+or behind, the 5 s bound holds; bids never evict. Contract 0.13.38 (patch, descriptions only; request 025 →
+`in-contract`); no migration, golden, `ErrorCode`, flag, WS event or money path. `make gate` and
+`make perf AB=main` owed (BACKLOG §3).
 **Depends on:** B31 (merged `589980a`: `SharedReadCache`, the shared reads, contract 0.13.35).
 **Blocks:** drop-frontend's request 025 → `in-contract`; their F64 smoke can stop reading past the shared age.
 **Read first:** CLAUDE.md (rules 3, 6, 7), `../drop-frontend/docs/contract-requests/025-shared-copy-dropped-on-admin-change.md`,
