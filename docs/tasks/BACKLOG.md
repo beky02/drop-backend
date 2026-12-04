@@ -655,7 +655,12 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   socket's time, the rule that fired (2 missed pongs, 6 s without a message, a `sub` unanswered 5 s), the close code
   and reason, pong round trips over 1 s, the tickets taken; and whether pongs kept arriving during the 2 Dec stuck
   spell, if their log kept it. Their client logs none of this today (assumed from `client.ts`'s `console.error`:
-  refused frames only). No ticket, token or phone number in it — B30 report §4, B30a — before B30a
+  refused frames only). No ticket, token or phone number in it — B30 report §4, B30a — before B30a. 4 Dec 2026:
+  their F62 (the live diagnostics) is merged in their local main (`8e50b591`), not pushed: open the mini-app with
+  `?livelog=1`, read `window.__dropSocketLog.text()` in the console; each close has its cause (open-timeout,
+  snapshot-wait, silent, pongs-missed, hidden, server-close with code and reason, done), ticket outcomes, slow
+  pongs, visibility and network changes; memory only, no ticket, token, phone or handle. Left: their push to
+  Vercel staging, the owner's backend redeploy, then one live drop with the log
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
   (B09f, B09i, B09k, B09m, login with telebirr)
 - [ ] telebirr's answers to Q1–Q4 (`docs/telebirr.md`) and the legal check — B09 — unblock the real adapter
@@ -1086,7 +1091,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   B23f 1 stay). **Deploy:** none on their side; until every API runs 0.13.37 (staging: after the next redeploy) a
   retry answers 401, as today. Told 3 Dec 2026 (their PM noted it word for word; built with their 0.13.36 sync
   after the merge) — B16g report §6 item 2, CHANGELOG 0.13.37 — before F63's follow-up ships
-- [ ] drop-frontend syncs contract 0.13.38 (B31a, merged `5810133`, after B16g's 0.13.37; a patch, descriptions
+- [x] drop-frontend syncs contract 0.13.38 (synced by their F71, 4 Dec 2026: contracts match at 0.13.38; remove at the next close) (B31a, merged `5810133`, after B16g's 0.13.37; a patch, descriptions
   only). Their request 025 is `in-contract` (their `0a93f6eb`, 4 Dec 2026); F71 syncs 0.13.38 on lane A after
   F66b, which brings a non-final drop's read down to 60 s in the app and drops it on `postponed`, `started`,
   `closed` and `cancelled`; F71 lets the event's own fields win over a stale re-read (their PM, 4 Dec 2026). The front matter is theirs to
