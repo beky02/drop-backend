@@ -7,6 +7,7 @@ Fixed clocks only (no clock read, B13a): the API's own tests are `tests/integrat
 
 from __future__ import annotations
 
+import ast
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -141,3 +142,20 @@ def test_postman_starts_a_drop_six_minutes_out() -> None:
     assert "new Date(now + minutes * 60 * 1000)" in script
     assert "30+ min" not in script  # B25a's 15 minutes made that stale; the server's lead is the floor now
     assert int(variables["startInMinutes"]) >= staging_drops.MIN_START_IN
+
+
+# ------------------------------------------------------------------ concurrency-clock NIT 4
+def test_every_app_call_passes_the_lead() -> None:
+    """`core.schedule`'s 15-minute default is for core's own tests: every call from `app/` names `lead_ms`, so
+    no module falls back to 15 minutes silently (the server's lead is `Settings.min_start_lead_ms`)."""
+    calls = []
+    for path in sorted((ROOT / "app").rglob("*.py")):
+        if path.parts[-2:] == ("core", "schedule.py"):
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call):
+                name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+                if name in ("validate_schedule", "validate_postpone"):
+                    calls.append((path.relative_to(ROOT).as_posix(), {k.arg for k in node.keywords}))
+    assert calls, "the scan found no call: it is broken"
+    assert [where for where, keywords in calls if "lead_ms" not in keywords] == []

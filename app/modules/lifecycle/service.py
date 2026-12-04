@@ -676,7 +676,8 @@ async def postpone(
     """Apply an approved postpone (B25, ADR-020 §5) to `drop` (locked by `lock`; `now` read after the drop and
     approval locks, the raw DB clock). Checked again here: SCHEDULED, its start not come (409), and the new
     start (422: later than the current one, admin create's schedule rules with `lead_ms`, the server's start
-    lead, B25e: the request's own check uses the same); a refusal rolls the caller's
+    lead, B25e: the same setting the request checked, read now, not stored with the request); a refusal rolls
+    the caller's
     transaction back and leaves the request PENDING. Then the drop stays SCHEDULED at `start_at`, its first
     start kept, and outbox `postponed` with the new start. **No money moves**: no ledger row, no registration
     or wallet touched (entries carry over, O6). On the `drops` topic it is `drop.rescheduled` (B31a: the API's

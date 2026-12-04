@@ -15,14 +15,14 @@
   in `ADMIN_API_URL` (its Render page; an https origin), no longer the worker's loopback. Default terms
   (`GET /config` `defaultDrop`: ETB 10 entry, the ETB 2–40 ladder, the five phases); `--start-in` minutes
   from now, 6 by default (B25e). The server's start lead is the floor: 1 minute on staging (render.yaml's
-  `MIN_START_LEAD_S` on drop-staging-admin), 15 minutes where it isn't set; the tool asks at least 2 (the lead
-  plus a minute for a sleeping admin service to wake), and a start the server finds too soon comes back as its
-  422, printed as is. A drop starting less than 10 minutes after its publish gets no 15-minute reminder.
-  Registration opens at once. The drop starts at its time
-  however many joined (no funding gate since B25a). B26c (contract 0.13.36): each phase is sent with its
-  kind, and neither `maxDurationS` nor `minRegistrations` (admin create refuses both; `--min-registrations`
-  went with them). The admin token comes from `TOKEN` (an OPS or ADMIN token): never on the command line,
-  never printed.
+  `MIN_START_LEAD_S` on drop-staging-admin), 15 minutes where it isn't set; the tool asks at least 3 (the lead
+  plus the 90 s a sleeping admin service may take to answer, so the publish still has its minute), and a start
+  the server finds too soon comes back as its 422, printed as is. A drop this short reminds nobody who joins
+  after its publish (the 15-minute reminder goes once, to who has joined when its window opens). Registration
+  opens at once. The drop starts at its time however many joined (no funding gate since B25a). B26c (contract
+  0.13.36): each phase is sent with its kind, and neither `maxDurationS` nor `minRegistrations` (admin create
+  refuses both; `--min-registrations` went with them). The admin token comes from `TOKEN` (an OPS or ADMIN
+  token): never on the command line, never printed.
 - `list` shows the drops the admin API knows.
 
 Prints ids, codes, times and statuses only: no token, URL credential or personal data.
@@ -45,7 +45,10 @@ from urllib.parse import urlsplit
 ADMIN_URL_VAR: Final = "ADMIN_API_URL"  # B28a: the drop-staging-admin service's URL (its Render page)
 _LOOPBACK: Final = frozenset({"127.0.0.1", "localhost", "::1"})  # plain http only to these (tests and dev)
 _HOST_NAME: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")  # letters, digits, . and -
-MIN_START_IN: Final = 2  # minutes: staging's 1-minute lead (B25e) plus a minute for the admin service to wake
+MIN_START_IN: Final = (
+    3  # minutes: staging's 1-minute lead (B25e) plus the 90 s timeout a cold admin service gets
+)
+HTTP_TIMEOUT_S: Final = 90  # the free admin service takes about a minute to wake after 15 minutes idle
 DEFAULT_START_IN: Final = 6  # minutes: the owner's ~5-minute test drop (B25e)
 CONDITIONS: Final = ("NEW", "USED", "REFURBISHED")
 CATEGORIES: Final = ("PHONE", "TV", "APPLIANCE", "AIRTIME", "OTHER")
@@ -244,8 +247,7 @@ def _drop(args: argparse.Namespace, environ: Mapping[str, str]) -> None:
 
     body = drop_body(uuid.UUID(args.product), start_in_min=args.start_in, now=datetime.now(UTC))
     token = _token(environ)
-    # 90 s: the free admin service takes about a minute to wake after 15 minutes idle
-    with httpx.Client(base_url=admin_url(environ), timeout=90) as client:
+    with httpx.Client(base_url=admin_url(environ), timeout=HTTP_TIMEOUT_S) as client:
         drop = create_and_publish(client, token, body)
     _say(f"drop {drop['id']} (code {drop.get('code')}) published: starts {body['startAt']} UTC")
 
@@ -254,7 +256,7 @@ def _list(environ: Mapping[str, str]) -> None:
     import httpx
 
     token = _token(environ)
-    with httpx.Client(base_url=admin_url(environ), timeout=90) as client:
+    with httpx.Client(base_url=admin_url(environ), timeout=HTTP_TIMEOUT_S) as client:
         rows = list_drops(client, token)
     for row in rows:
         print(

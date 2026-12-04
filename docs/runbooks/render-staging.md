@@ -296,7 +296,7 @@ Replace the hosts with your services' URLs.
   1. Add a product and a drop: from Postman (B29, see [From Postman](#from-postman)), or in the worker's
      **Shell** (`tools/staging_drops.py`), below. In the Shell the product goes in as the database's owner; the
      drop goes through the admin API, with the default terms, and is published. It starts 6 minutes later by
-     default (B25e; `--start-in` takes 2 or more): the server's start lead is the floor, 1 minute on staging
+     default (B25e; `--start-in` takes 3 or more): the server's start lead is the floor, 1 minute on staging
      (render.yaml's `MIN_START_LEAD_S` on `drop-staging-admin`; production keeps 15 minutes). If the admin service
      still runs code from before B25e, the tool prints its 422 ("at least 15 minutes"): use `--start-in 20` until
      it is deployed.

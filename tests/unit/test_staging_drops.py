@@ -53,9 +53,9 @@ def test_no_min_registrations_flag() -> None:
     assert caught.value.code == 2  # argparse: an unknown argument
 
 
-@pytest.mark.parametrize("start_in", [-5, 0, 1])
+@pytest.mark.parametrize("start_in", [-5, 0, 1, 2])
 def test_a_start_too_soon_is_refused_here(start_in: int) -> None:
-    with pytest.raises(StagingError, match=r"at least 2 minutes \(the server's start lead is the floor"):
+    with pytest.raises(StagingError, match=r"at least 3 minutes \(the server's start lead is the floor"):
         drop_body(PRODUCT, start_in_min=start_in, now=NOW)
 
 
@@ -64,7 +64,8 @@ def test_the_shortest_start_passes_stagings_lead() -> None:
     `tests/unit/test_render_blueprint.py`); the tool asks a minute more (a sleeping admin service takes about
     a minute to wake before the create and the publish), and its shortest start passes the guardrails."""
     staging_lead_ms = 60_000
-    assert staging_lead_ms + 60_000 <= staging_drops.MIN_START_IN * 60_000
+    # concurrency-clock MINOR 2: the publish still has the lead left after a cold service's full timeout
+    assert staging_lead_ms + staging_drops.HTTP_TIMEOUT_S * 1000 <= staging_drops.MIN_START_IN * 60_000
     body = drop_body(PRODUCT, start_in_min=staging_drops.MIN_START_IN, now=NOW)
     spec = AdminDropCreateIn.model_validate(body).spec()
     drops._check_schedule(spec.registration_opens_at, spec.start_at, NOW, "startAt", lead_ms=staging_lead_ms)

@@ -27,7 +27,7 @@ from app.shared.db import create_engine
 from tests._keys import KeySet, mock_telebirr
 from tools.render_launch import SURFACES, TRUSTED_PROXIES, compose_env, surface_env, worker_children
 from tools.staging_admin_token import MAX_TTL_S, STAGING_ISSUER
-from tools.staging_drops import MIN_START_IN
+from tools.staging_drops import HTTP_TIMEOUT_S, MIN_START_IN
 from tools.staging_secrets import UPLOAD_FILES
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -321,7 +321,7 @@ def test_the_admin_service_takes_a_one_minute_lead(
     for process, env in envs.items():
         lead = settings_from(env, monkeypatch).min_start_lead_s
         assert lead == (60 if process == "admin" else 900), process
-    assert MIN_START_IN * 60 >= 60 + 60  # the lead plus a minute for the admin service to wake
+    assert MIN_START_IN * 60 >= 60 + HTTP_TIMEOUT_S  # the lead after a cold admin service's full timeout
 
 
 def test_staging_serves_no_mock_login_and_real_sms(

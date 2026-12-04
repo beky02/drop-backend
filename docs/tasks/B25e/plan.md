@@ -10,8 +10,9 @@ money path, no flag. **Perf path by rule (the project-lead's scope, correcting t
 postpone's approval re-checks the start in `app/modules/lifecycle/service.py` (`postpone`), and
 `app/modules/lifecycle/*` is on `tools/selection.py`'s perf paths. The edit is one keyword parameter on the
 admin-only postpone (not the engine's timed start, close or tick), so no change in the numbers is expected; `make
-perf AB=main` (on the perf tests that import lifecycle: `test_b09d_flood.py`, `test_bid_wallet_wait.py`) is **owed**
-with `make gate` (BACKLOG §3; the owner's word of 27 Nov 2026 and /pm's notes: neither runs now).
+perf AB=main` (19 perf tests in 8 files, as `tools/selection.py` picks them: see the report §3) is **owed** with
+`make gate` (156 of 191 slow files: a run over 15 minutes, the owner's to schedule) (BACKLOG §3; the owner's word
+of 27 Nov 2026 and /pm's notes: neither runs now).
 `app/entrypoints/api.py` is not touched.
 
 ## Decisions (recommended, taken)
@@ -35,8 +36,9 @@ with `make gate` (BACKLOG §3; the owner's word of 27 Nov 2026 and /pm's notes: 
   default, "at least 1 minute" at 60 s, "at least 90 seconds" for a lead that isn't whole minutes
   (`_lead_words`). `errors[].type` stays `guardrail.start_too_soon`; publish's 409 `INVALID_STATE` the same.
 - **D4 = the tools.**
-  - `tools/staging_drops.py` (staging only): `MIN_START_IN` 20 → **2** minutes (the server's 1 minute on staging
-    plus a minute for a cold admin service to wake and the create and publish to run); `--start-in` default
+  - `tools/staging_drops.py` (staging only): `MIN_START_IN` 20 → **3** minutes (the server's 1 minute on staging
+    plus the tool's 90 s timeout for a cold admin service, so the publish still has its minute; 2 before
+    concurrency-clock MINOR 2); `--start-in` default
     20 → **6**. **The server's lead is the floor:** set by hand here, not read from the server; if the server
     still has 15 minutes (the admin service not yet redeployed), its 422 is printed as it is ("the start must be
     at least 15 minutes away"). Reading the floor from a 422 would need a retry loop for no gain. (The lead
@@ -100,7 +102,7 @@ with `make gate` (BACKLOG §3; the owner's word of 27 Nov 2026 and /pm's notes: 
 | 1 | At 60 s, a staging-like app creates and publishes a drop that starts 5 minutes later, and refuses one that starts in under 60 s (`guardrail.start_too_soon`); with the default, today's 15-minute tests stay green unchanged | `tests/integration/test_b25e_start_lead.py::test_a_one_minute_lead_creates_and_publishes_a_drop_five_minutes_out`, `…::test_a_short_lead_still_refuses_a_start_too_soon` (API, a 5-minute lead: create 422 at 4 minutes, publish 409 at 4 minutes, minutes only: B13a); the under-60 s refusal on a fixed clock: `tests/unit/core/test_schedule.py::test_validate_schedule_takes_the_lead` (59 999 ms → `START_TOO_SOON`, 60 000 → OK), `tests/unit/test_b25e_start_lead.py::test_the_422_names_the_lead` (`_check_schedule(lead_ms=60_000)`: 422 `guardrail.start_too_soon`, "at least 1 minute"); `tests/property/test_schedule_props.py::test_schedule_passes_exactly_at_the_lead` (any lead); unchanged and green: `test_admin_drops_api.py::test_create_start_lead_is_15_minutes`, `…::test_publish_lead_is_15_minutes`, `test_admin_postpone_api.py::test_refusals`, `…::test_a_start_that_came_too_close_is_refused_at_the_approval`, every existing `test_schedule.py` row |
 | 2 | Production refuses a lead under 900 s at start-up | `tests/unit/test_b25e_start_lead.py::test_production_refuses_a_lead_under_15_minutes` (899 refused, 900 and 1800 taken), `…::test_test_environments_take_one_minute` (dev, test, staging: 60 taken, 59 refused), `…::test_the_lead_is_whole_seconds_within_a_day` |
 | 3 | Postpone's approval uses the same lead | `tests/integration/test_b25e_start_lead.py::test_the_postpone_uses_the_setting` (a 5-minute lead: the request takes a start 10 minutes out, which 15 refuses; the approval applies a start that came within 10 minutes, and refuses one within 4) |
-| 4 | Postman and `tools/staging_drops.py` make a 5–6-minute drop; the runbook says how | `tests/unit/test_staging_drops.py::test_the_shortest_start_passes_stagings_lead`, `…::test_a_start_too_soon_is_refused_here` (0, 1 → "at least 2"), `…::test_the_default_start_is_six_minutes`; `tests/unit/test_render_blueprint.py::test_the_admin_service_takes_a_one_minute_lead` (render.yaml → the admin process's staging Settings: 60; the API, gateway, engine and arq: 900); `tests/unit/test_admin_product_schema.py` or a new `test_postman_start_in_minutes` (the create's pre-request reads `startInMinutes`, default 6); the runbook by reading |
+| 4 | Postman and `tools/staging_drops.py` make a 5–6-minute drop; the runbook says how | `tests/unit/test_staging_drops.py::test_the_shortest_start_passes_stagings_lead`, `…::test_a_start_too_soon_is_refused_here` (0, 1, 2 → "at least 3": 3 after concurrency-clock MINOR 2), `…::test_the_default_start_is_six_minutes`; `tests/unit/test_render_blueprint.py::test_the_admin_service_takes_a_one_minute_lead` (render.yaml → the admin process's staging Settings: 60; the API, gateway, engine and arq: 900); `tests/unit/test_admin_product_schema.py` or a new `test_postman_start_in_minutes` (the create's pre-request reads `startInMinutes`, default 6); the runbook by reading |
 | 5 | Contract drift passes; the CHANGELOG says what clients see | `make check`'s contract steps (openapi drift: descriptions only), `tests/contract/*` the diff reaches; CHANGELOG 0.13.40 by reading; contract-keeper |
 
 B13a: no new clock read or deadline in a test outside `perf`: the API tests' starts are minutes away
