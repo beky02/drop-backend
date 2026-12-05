@@ -7,7 +7,8 @@ of 27 Nov 2026: the recommended answers below). Branch `task/B28b` from main `f1
 One ASGI middleware, `BodyCap`, in `app/entrypoints/api.py` next to the other guards. It refuses a request body
 over the contract's numbers with 413 `VALIDATION` before routing, so before any dependency (token, consent,
 Idempotency-Key):
-- 16 KiB (16,384 bytes) on every path but the admin ones and the webhook, 64 KiB (65,536) on `/v1/admin…`. The
+- 16 KiB (16,384 bytes) on every path but the admin ones and the webhook, 64 KiB (65,536) on `/v1/admin…`, raised
+  to 128 KiB (131,072) after the report, on the owner's word (doc conflict 4). The
   webhook (`/v1/webhooks/telebirr/payment`) is left to its own rule (8 KiB, 400, rate-limited, evidence kept).
 - `Content-Length` over the cap: 413 at once. The app isn't called and no byte of the body is read.
   `Connection: close`, so uvicorn doesn't drain the rest.
@@ -49,7 +50,7 @@ Idempotency-Key):
 - **D8 (security review m1): no answer leaves a body unread on a kept connection.** The guards' 404 and a CORS
   preflight answer outside `BodyCap`; they now carry `Connection: close` when the request declared a body. The
   webhook is exempt for `POST` only: another method on its path is capped, so its 405 never leaves a body unread.
-- **D6, settings:** `PUBLIC_MAX_BODY_BYTES` (16,384) and `ADMIN_MAX_BODY_BYTES` (65,536), `Field(ge=1024,
+- **D6, settings:** `PUBLIC_MAX_BODY_BYTES` (16,384) and `ADMIN_MAX_BODY_BYTES` (65,536; 131,072 after doc conflict 4), `Field(ge=1024,
   le=1_048_576)`. In staging and production (any env but dev and test: fail closed) each must be exactly the
   contract's number:
   - below it, the API refuses what the contract accepts and nginx passes;
@@ -124,6 +125,11 @@ left: B12a (the stall meter), B12b (`/docs` off, CF-Connecting-IP, CORS on the i
    contract's number (the spec's rule) and leaves it as a follow-up for the lead and the owner: raise the admin cap
    in nginx, the contract and `ADMIN_MAX_BODY_BYTES` (128 KiB covers every raw-UTF-8 worst case, items included),
    or have the contract say a product body must fit the admin cap. A realistic product body is a few KB.
+   **Decided (the owner, 5 Dec 2026, "decide the best", after the report):** 128 KiB on the admin surface, in nginx's
+   admin template, the contract (0.13.42) and `ADMIN_MAX_BODY_BYTES`. Under 64 KiB the API refused valid product
+   bodies, and a contract note wouldn't have fixed that. The security re-read was fine with it. 4-byte text at every
+   maximum is 83 KB in raw UTF-8, B33's items add about 6 KB, and 128 KiB holds both
+   (`test_a_product_at_every_maximum_fits_the_admin_cap`). The public cap stays at 16 KiB.
 
 ## Risks
 - Keep-alive: a refusal leaves the body unread. `Connection: close` on every 413 (S2-14), proven on a real uvicorn.

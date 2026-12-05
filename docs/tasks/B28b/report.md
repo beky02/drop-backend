@@ -3,8 +3,9 @@
 Branch `task/B28b`, cut from main `f140824` (contract 0.13.40, migration head 0024), in worktree
 `task-b28b-78d2aa`. /pm started it (`/task B28b auto`, chain mode) on the owner's "Yes, start both" (5 Dec 2026,
 with B33 alongside). It closes the staging MAJOR from B28a's security re-review. Summary:
-- **The API refuses a body over the contract's numbers itself:** 413 `VALIDATION` over 16 KiB, or over 64 KiB on
-  the admin paths, before routing, so before any token, consent or Idempotency-Key check. It refuses by
+- **The API refuses a body over the contract's numbers itself:** 413 `VALIDATION` over 16 KiB, or over 128 KiB on
+  the admin paths (64 KiB until the owner's word of 5 Dec 2026, §6 item 1), before routing, so before any token,
+  consent or Idempotency-Key check. It refuses by
   `Content-Length` at once, or, for a body without one, as soon as its bytes pass the cap. The webhook keeps its own
   8 KiB rule.
 - **Contract 0.13.42** (patch, descriptions only, after B33's 0.13.41). No request answered.
@@ -20,7 +21,7 @@ with B33 alongside). It closes the staging MAJOR from B28a's security re-review.
   - **The cap by path** (`cap_of`). The admin paths (`_is_admin` on the route path, as `SurfaceGuard` folds it) take
     `ADMIN_MAX_BODY_BYTES`. `OWN_BODY_CAP` takes none: `/v1/webhooks/telebirr/payment`, exact, since the guards
     already made the path plain. Every other path takes `PUBLIC_MAX_BODY_BYTES`. So a public process applies 16 KiB,
-    an admin process 64 KiB to its admin paths, and `all` (dev, test) each path's own number, as the two ingresses do.
+    an admin process 128 KiB to its admin paths, and `all` (dev, test) each path's own number, as the two ingresses do.
   - **A `Content-Length` over the cap:** 413 at once. The app isn't called and no byte of the body is read.
   - **A `Content-Length` within it that frames the body** (`_framing`: only one, all digits, no
     `Transfer-Encoding`): the request goes on untouched. uvicorn frames the body by that length (h11 and httptools
@@ -41,7 +42,7 @@ with B33 alongside). It closes the staging MAJOR from B28a's security re-review.
     body unread.
   - `BodyCap.refused` logs `body_cap.refused` (the count and the cap; no address, path or query) at most once a
     minute per process, through an injected monotonic clock. Deployed processes run with `--no-access-log`.
-- **`app/shared/config.py`:** `PUBLIC_MAX_BODY_BYTES` (16,384) and `ADMIN_MAX_BODY_BYTES` (65,536) as module
+- **`app/shared/config.py`:** `PUBLIC_MAX_BODY_BYTES` (16,384) and `ADMIN_MAX_BODY_BYTES` (131,072; 65,536 before §6 item 1) as module
   constants and settings, `Field(ge=1024, le=1 MiB)`. `_body_cap_guard` (D6, last in the guards) checks them in every
   deployment but dev and test (fail closed): each must be exactly the contract's number. Lower would refuse what
   the contract and nginx accept; higher would miss staging's 413, and leave production's second line looser than its
@@ -75,7 +76,7 @@ with B33 alongside). It closes the staging MAJOR from B28a's security re-review.
 
 | AC | Evidence |
 |---|---|
-| 1. Over the cap → 413 `VALIDATION`, public and admin, by `Content-Length` and chunked, with no token and a valid one, without reading past the cap; at the cap accepted | **`BodyCap` alone** (`tests/unit/test_b28b_body_cap.py`, a `receive` that counts what was taken): `test_content_length_over_the_cap_is_413_at_once` (public 16,385 and 2 MiB, admin 65,537, a 404 path: the app not called, **0 messages taken**); `test_a_streamed_body_stops_at_the_first_chunk_past_the_cap` (1 KiB chunks: **17 taken** for public, **65** for admin, the app never called); `test_a_length_that_frames_nothing_is_counted` (length + `Transfer-Encoding`, two lengths, `+10`, `-1`: counted, 17 taken); `test_at_the_cap_a_streamed_body_is_read_whole` (exactly 16 / 64 KiB: read whole, then the server's own `receive`); `test_a_framed_body_within_the_cap_goes_through_untouched` (the app gets the server's own `receive`); `test_a_disconnect_mid_body_reaches_the_app_as_it_came`. **Through `create_app`:** `test_public_over_the_cap_is_413` (8 cases: `/support/cases` (body) and `/live/ticket` (no body) × length / chunked × no token / a valid user token); `test_a_valid_token_under_the_cap_reaches_the_dependency` (the same token, a body at the cap: 503 from the closed database, so the 413 came before the session check); `test_the_413_is_the_apis_answer` (the exact body, problem+json, `no-store`, `X-Server-Time`, `X-Request-ID`, CORS, `Connection: close`); `test_public_at_the_cap_reaches_the_route` (16,384 → 401); `test_admin_over_the_cap_is_413` (4: length / chunked × no token / a valid admin token); `test_admin_at_the_cap_reaches_the_route` (65,536 + token → 422; 16,385 on an admin path → 401); `test_all_takes_each_paths_number`; `test_a_path_a_guard_refuses_stays_404`; `test_the_cap_sits_inside_the_guards` (the order, the settings reach it). **A real uvicorn** (`tests/integration/test_b28b_body_cap_socket.py`, h11 and httptools): `test_length_over_the_cap_is_answered_before_the_body` (2 MiB declared, no body byte sent: 413, `no-store`, `Connection: close`, the socket closed within 1 s while a byte comes every 50 ms); `test_a_chunked_body_is_cut_at_the_cap` (a KiB chunk every 5 ms without end: 413 after more than 16 chunks, closed within 1 s while they keep coming) |
+| 1. Over the cap → 413 `VALIDATION`, public and admin, by `Content-Length` and chunked, with no token and a valid one, without reading past the cap; at the cap accepted | **`BodyCap` alone** (`tests/unit/test_b28b_body_cap.py`, a `receive` that counts what was taken): `test_content_length_over_the_cap_is_413_at_once` (public 16,385 and 2 MiB, admin 131,073, a 404 path: the app not called, **0 messages taken**); `test_a_streamed_body_stops_at_the_first_chunk_past_the_cap` (1 KiB chunks: **17 taken** for public, **129** for admin, the app never called); `test_a_length_that_frames_nothing_is_counted` (length + `Transfer-Encoding`, two lengths, `+10`, `-1`: counted, 17 taken); `test_at_the_cap_a_streamed_body_is_read_whole` (exactly 16 / 128 KiB: read whole, then the server's own `receive`); `test_a_framed_body_within_the_cap_goes_through_untouched` (the app gets the server's own `receive`); `test_a_disconnect_mid_body_reaches_the_app_as_it_came`. **Through `create_app`:** `test_public_over_the_cap_is_413` (8 cases: `/support/cases` (body) and `/live/ticket` (no body) × length / chunked × no token / a valid user token); `test_a_valid_token_under_the_cap_reaches_the_dependency` (the same token, a body at the cap: 503 from the closed database, so the 413 came before the session check); `test_the_413_is_the_apis_answer` (the exact body, problem+json, `no-store`, `X-Server-Time`, `X-Request-ID`, CORS, `Connection: close`); `test_public_at_the_cap_reaches_the_route` (16,384 → 401); `test_admin_over_the_cap_is_413` (4: length / chunked × no token / a valid admin token); `test_admin_at_the_cap_reaches_the_route` (131,072 + token → 422; 16,385 on an admin path → 401); `test_all_takes_each_paths_number`; `test_a_path_a_guard_refuses_stays_404`; `test_the_cap_sits_inside_the_guards` (the order, the settings reach it). **A real uvicorn** (`tests/integration/test_b28b_body_cap_socket.py`, h11 and httptools): `test_length_over_the_cap_is_answered_before_the_body` (2 MiB declared, no body byte sent: 413, `no-store`, `Connection: close`, the socket closed within 1 s while a byte comes every 50 ms); `test_a_chunked_body_is_cut_at_the_cap` (a KiB chunk every 5 ms without end: 413 after more than 16 chunks, closed within 1 s while they keep coming) |
 | 1 (review m1, m3). No answer leaves a body unread on a kept connection; refusals are said | `test_a_refusal_outside_the_cap_closes_when_a_body_was_sent` (surface and spelling 404s, length and chunked: `Connection: close`; a body-less 404 without it), `test_a_preflight_closes_when_a_body_was_sent`, `test_another_method_on_the_webhook_path_is_capped` (GET, PUT, DELETE, PATCH: 413, 17 messages taken), `test_refusals_are_said_at_most_once_a_minute` (refusals at 0, 10, 30, 61, 62 s: two lines, `refused` 1 and 3, the cap only); the socket file's `test_an_answer_outside_the_cap_closes_on_a_body` (h11 and httptools: surface 404, spelling 404, preflight 200, webhook GET 413; each closed within 1 s while chunks keep coming) |
 | 2. The webhook's 8 KiB rule unchanged | `test_the_webhook_is_left_to_its_own_rule` (`OWN_BODY_CAP` is the webhook alone; 20 KiB, framed or chunked, goes to the app untouched), `test_the_webhook_route_keeps_its_answer` (20 KiB through the app: not 413). The webhook's files, slow, by file: `test_payment_webhook.py`, `test_b09_review_webhooks.py`, `test_b09d_storage.py`, `test_b09d_webhooks.py`, `test_b09d_socket.py` (the 400 and the close on a cut body, h11 and httptools), with the B28b socket file: **87 passed** on `52d99d7`; on the final tree in the 461 of §3a |
 | 3. The contract and the app agree; the runbook row corrected | `make openapi`: **contract drift OK** (operations not implemented 0; marks B21h 1, B23f 1); `tests/contract/test_b28b_contract.py` (the paragraph's numbers are `PUBLIC_MAX_BODY_BYTES` / `ADMIN_MAX_BODY_BYTES`, the ingress's own sentence kept, how the API's 413 differs, the webhook's 400 kept, the CHANGELOG entry); `test_b17_v2_contract.py` (0.13.40's sentence) and every contract file: green; `tests/unit/test_api_surface.py` (the app's version is the contract's 0.13.42): green. Settings: `test_the_caps_default_to_the_contracts_numbers`, `test_staging_and_production_take_only_the_contracts_numbers` (half, +1 and 1 MiB refused, with the setting's name and the number), `test_dev_and_test_take_others_within_bounds`. The runbook row: read (§1) |
@@ -195,7 +196,33 @@ The findings:
 
 ## 6. Follow-ups
 
-1. **The admin cap vs `AdminProductCreate`** (security m4; plan doc conflict 4). The maxima B29 set can exceed the
+1. **Decided after the report: the admin cap is 128 KiB.** The owner's word of 5 Dec 2026 was "decide the best". The
+   change landed in `45f6fee`, with line lengths fixed in `62b3937` and `07311ba`. What changed:
+   - `ADMIN_MAX_BODY_BYTES` is 131,072, which `_body_cap_guard` requires exactly outside dev and test.
+   - nginx's admin template (`client_max_body_size 128k`) and `infra/deploy/nginx/README.md`.
+   - The contract: the ingress paragraph's "128 KiB on the admin ingress", Body size, and the CHANGELOG bullet
+     "The admin limit, 64 KiB → 128 KiB". It takes more, never less: production's admin ingress accepts larger
+     bodies, nothing it accepted is refused.
+   - The runbook row.
+   - Tests:
+     - `test_a_product_at_every_maximum_fits_the_admin_cap`: ASCII, Amharic and 4-byte text at every maximum, pretty
+       JSON, plus B33's 12 kit items, all fit; 64 KiB refused the two non-ASCII cases.
+     - The ingress test's admin limit: 132,000 bytes → nginx 413.
+     - The contract test's numbers.
+
+   Runs: `make check` on `07311ba` green, 5,158 passed, 1 skipped. `test_b09j_bodies.py`, `test_b09h_statements.py`
+   and the socket file: 121 passed.
+
+   The ingress body tests (`test_body_over_the_limit_is_413_at_the_edge`, `test_webhook_path_is_closed_and_capped`,
+   and `test_admin_body_limit`'s 413) pass against the real nginx. The new "fits" line of `test_admin_body_limit`
+   (100,000 bytes reaches the admin API, 401) can't pass on this Mac now. The rig's admin allowlist answers 403 to
+   the test process, and `test_admin_ingress_serves_admin_only` fails the same way with main's 64k template. That
+   predates B28b: the rig's host-address detection, Docker Desktop; §7 adds a row. nginx checks size before the
+   allowlist, so the 413 lines run.
+
+   Security re-read on `45f6fee`: fine, no BLOCKER or MAJOR. A 128 KiB parse peaks at about 3 MiB, freed at once,
+   since the admin token check doesn't await. The row below is the measurement that led here:
+   **The admin cap vs `AdminProductCreate`** (security m4; plan doc conflict 4). The maxima B29 set can exceed the
    64 KiB that production's nginx and the contract give the admin surface, and staging now refuses those bodies too.
    Measured on valid bodies, every field at its maximum:
    - all-ASCII: 39,459 bytes (fits);
@@ -204,11 +231,12 @@ The findings:
    - Amharic `\u`-escaped: 87,883 bytes;
    - B33's kit items add 4–6 KB.
 
-   The owner decides between two fixes. Raise the admin cap in nginx, the contract and `ADMIN_MAX_BODY_BYTES`:
-   128 KiB covers every raw-UTF-8 worst case, items included. Or have the contract say a product body must fit the
-   admin cap. A realistic product is a few KB. Not a merge blocker: staging now matches production.
+   The choice was between raising the admin cap (128 KiB covers every raw-UTF-8 worst case, items included) and a
+   contract note that a product body must fit. Decided: 128 KiB (item 1 above).
 2. **A read deadline for request bodies** (security m2), framed or not: nginx's `client_body_timeout`, which staging
-   lacks. B28b's pre-read waits as FastAPI's own body read always has. Its own row, or with B12a.
+   lacks. B28b's pre-read waits as FastAPI's own body read always has. Its own row, or with B12a. Since the admin
+   cap rose, a stalled body can hold up to 128 KiB per connection on the admin service, still bounded by the
+   connection count (security re-read).
 3. **`make perf AB=main`** (required, `api.py` is a perf path). It should also show the cost of the one extra
    `receive` per GET; if it shows a cost, pass requests with neither `Content-Length` nor `Transfer-Encoding`
    straight through (RFC 9112 §6.3: they have no body). **`make gate`** is owed too, both under the owner's word of
@@ -225,23 +253,23 @@ B33 runs in parallel and /pm applies board changes at the merge, so nothing belo
 
 ```
 BACKLOG: +8 rows (§1 B28b; §2 the 0.13.42 sync; §3 B28b's gate, perf, timed entries, staging check; §4 B12b the body
-  read deadline, No task yet the admin cap vs a product body), 0 ticked (no row named this work), 3 removed (B30a's
+  read deadline, No task yet the ingress rig's admin allowlist (the admin cap row became the owner's decision)), 0 ticked (no row named this work), 3 removed (B30a's
   ticked row with its ### heading, §2's two ticked B30a rows, all marked "remove at the next close"), 1 changed
   (### B12a "The API's own timing"), §1 row: yes, §3: make gate + make perf AB=main + the timed entries' re-measure
   → before the demo; the 17 KiB staging check (optional) → the next redeploy
-NEW TASKS: none. m2 and m4 are MINORs and fold into existing places (B12b; No task yet as the owner's call).
+NEW TASKS: none. m2 is a MINOR and folds into B12b; m4 was decided (128 KiB) and landed on this branch.
 ```
 
 **Spec Done line.** Add a new line to `docs/tasks/B28b/spec.md`, after the Status paragraph and before
 `**Depends on:**`:
 
 > Done: merged into main `<merge>` (<date>). The API caps request bodies itself wherever it runs. `BodyCap`
-> (`app/entrypoints/api.py`, inside the guards, before routing) answers 413 `VALIDATION` over 16 KiB, or over 64 KiB
-> on the admin paths. It refuses by `Content-Length` at once, or as soon as a body without one passes the cap, before
+> (`app/entrypoints/api.py`, inside the guards, before routing) answers 413 `VALIDATION` over 16 KiB, or over 128 KiB
+> on the admin paths (the owner's word of 5 Dec 2026; nginx's admin template too). It refuses by `Content-Length` at once, or as soon as a body without one passes the cap, before
 > any token, consent or Idempotency-Key check, and then closes the connection. The webhook keeps its 8 KiB rule (POST
 > only). The settings `PUBLIC_MAX_BODY_BYTES` / `ADMIN_MAX_BODY_BYTES` must be exactly the contract's numbers outside
 > dev and test. Contract 0.13.42 (descriptions only), render-staging.md corrected, no migration. `make gate` and
-> `make perf AB=main` are owed (BACKLOG §3). The admin cap vs a product body is the owner's call (§4 No task yet).
+> `make perf AB=main` are owed (BACKLOG §3).
 
 **The contract version at the merge.** B28b took 0.13.42, after B33's 0.13.41.
 - **If B33 merges first:** B28b keeps 0.13.42. Rebase it and resolve `info.version` and the CHANGELOG, with B28b's
@@ -260,7 +288,8 @@ NEW TASKS: none. m2 and m4 are MINORs and fold into existing places (B12b; No ta
   security-privacy: m1 and m3 closed, 3 NIT). Not re-read: `91201e4` (that BLOCKER's fix, proven by
   `test_convention_says_it` green, and the five NITs). `make check` on `91201e4` 5,155 passed, 1 skipped; slow and
   neighbours by file 461 passed. Merged `<merge>`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR
-  open. Left: security-privacy m2 (§4 B12b), m4 (§4 No task yet)
+  open. Left: security-privacy m2 (§4 B12b); m4 decided by the owner (128 KiB admin cap, `45f6fee`, security re-read
+  fine)
 ```
 
 **§2.**
@@ -273,11 +302,12 @@ NEW TASKS: none. m2 and m4 are MINORs and fold into existing places (B12b; No ta
 ```
 - [ ] drop-frontend syncs contract 0.13.42 (B28b, merged `<merge>`, after B33's 0.13.41; 0.13.41 if B28b lands
   first; a patch, descriptions only; no request answered). **Mini-app:** nothing to build. The API caps request
-  bodies itself wherever it runs (16 KiB; 64 KiB on admin paths; the webhook keeps its 8 KiB 400): 413 `VALIDATION`
+  bodies itself wherever it runs (16 KiB; 128 KiB on admin paths; the webhook keeps its 8 KiB 400): 413 `VALIDATION`
   before the token, the Idempotency-Key or the body is checked, with `detail`, `X-Request-ID`, `X-Server-Time` and
   CORS (the ingress's 413 has none), then the connection closes; a client still sending may see a reset (a lost
-  answer). On staging this replaces 0.13.40's "no 16 KiB 413" (row above). **Admin (V14):** 64 KiB holds on staging
-  too (a product body's size: §4 No task yet). **Types and marks:** unchanged (B21h 1, B23f 1). **Deploy:** none on
+  answer). On staging this replaces 0.13.40's "no 16 KiB 413" (row above). **Admin (V14):** 128 KiB on the admin
+  surface, production's admin ingress included (was 64 KiB): send product bodies as UTF-8 JSON and any product within
+  `AdminProductCreate`'s limits fits. **Types and marks:** unchanged (B21h 1, B23f 1). **Deploy:** none on
   their side. /pm tells their PM at the merge — CHANGELOG 0.13.42, B28b report §1 — before V14's plan
 ```
 
@@ -321,22 +351,21 @@ NEW TASKS: none. m2 and m4 are MINORs and fold into existing places (B12b; No ta
   none): a head with `Content-Length` and no bytes, or since B28b a chunked head with no chunk (now on routes without
   a body too), holds its request as long as the client likes; FastAPI's own read never had a deadline. A setting,
   the plan picks where (`BodyCap`'s pre-read, the framed path's `receive`, or the server); `api.py` is a perf path —
-  B28b security-privacy m2 (deferred, reason accepted), report §6 item 2 — with the two rows above (same file),
-  before the pilot (assumed); sooner if staging's API is seen held by slow clients
+  B28b security-privacy m2 (deferred, reason accepted; since the admin cap rose, up to 128 KiB held per stalled
+  connection on the admin service), report §6 item 2 — with the two rows above (same file), before the pilot
+  (assumed); sooner if staging's API is seen held by slow clients
 ```
-- **Add under `### No task yet`**, after the "`AdminProductCreate`'s text fields carry no `pattern`" row (lines
-  2677–2678):
+- **No `### No task yet` row for the admin cap:** the owner decided it on 5 Dec 2026 ("decide the best" → 128 KiB,
+  landed on this branch, report §6 item 1). Add instead, under `### No task yet` after the "`AdminProductCreate`'s
+  text fields carry no `pattern`" row (lines 2677–2678):
 ```
-- [ ] The admin body cap vs a product body: 64 KiB on the admin surface (production's nginx since B12, the contract,
-  and since B28b `ADMIN_MAX_BODY_BYTES` on staging) while `AdminProductCreate`'s maxima (B29) allow more. Valid
-  bodies, every field at its maximum: 39,459 bytes all-ASCII; Amharic as raw UTF-8 68,179 with 12 image URLs of
-  2,048 characters (44,803 with 100-character URLs); `\u`-escaped 87,883; B33's kit items add 4–6 KB. A realistic
-  product is a few KB. The owner's call: (A) 128 KiB on the admin surface in nginx's admin template, the contract and
-  `ADMIN_MAX_BODY_BYTES` (`_body_cap_guard` takes the contract's number exactly; covers every raw-UTF-8 worst case,
-  items included), or (B) the contract says a product body must fit the admin cap (descriptions only). Not a merge
-  blocker: staging now matches production — B28b security-privacy m4, plan doc conflict 4, report §6 item 1 — then
-  an S task or the next contract patch on `AdminProductCreate`, before Amharic products are entered or V14's console
-  (F11)
+- [ ] The ingress rig's admin allowlist refuses the test process on this Mac (found in B28b, 5 Dec 2026; predates it):
+  `tests/ingress/test_ingress.py::test_admin_ingress_serves_admin_only` and `test_admin_body_limit`'s "fits" line get
+  nginx's 403 `FORBIDDEN` from the admin listener, with main's template as well as B28b's (conftest writes
+  `allow <host_address>` from the probe's peer; Docker Desktop's address for a host connection seems to differ from
+  the probe's now). The size checks still run (nginx refuses size before the allowlist). Fix the rig's address
+  detection (or allow the Docker host network in the rendered `admin_sources.conf` for tests only) — B28b report §6
+  item 1 — before the next `tests/ingress` run counts as green
 ```
 
 ### README.md: replace the whole "## Next up" section with this
@@ -356,10 +385,9 @@ Updated 5 Dec 2026, main `<merge>` (contract 0.13.42, or 0.13.41 if B28b lands b
   sign-in (L, split at its plan gate); [B32](B32/spec.md) on your go; [B21j](B21j/spec.md) after your D1.
 - **Alongside, own session:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks (S–M, ~1–1.5 h): no
   migration, contract or perf path, no file B33 touches. Its `make gate` after B33's.
-- **Your asks:** (1) The admin body cap: 128 KiB, or "a product body must fit 64 KiB" (BACKLOG §4 No task yet).
-  (2) Your go for B32. (3) B21j's D1. (4) Staging: the gateway's Health Check Path `/livez`?; B25e's deploy steps;
-  the 4 Dec redeploy's checks; at the next redeploy, a 17 KiB body gets 413 (optional). (5) A quiet slot for the
-  owed gates and perf, now with B28b's.
+- **Your asks:** (1) Your go for B32. (2) B21j's D1. (3) Staging: the gateway's Health Check Path `/livez`?; B25e's
+  deploy steps; the 4 Dec redeploy's checks; at the next redeploy, a 17 KiB body gets 413 (optional). (4) A quiet
+  slot for the owed gates and perf, now with B28b's (after B33's runs, so the numbers are clean).
 - **Owed before launch:** §3 — demo: the owed gates (B21d…B31a, B25d–e, B26c, B27c, B12c–d, B16g, B28a, B28b) and
   perf (B20b…B31a, B25d–e, B28b), the timed entries (B25, B30, B28b), full verify, rule 2/11, PRD; staging: the smoke
   checklist, the day-30 Postgres, 0017, 0020–0024; paid production: B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12.
@@ -382,9 +410,7 @@ THEN: 1. B34b — the vote (one per player, Idempotency-Key, 409/410 by the data
 ALONGSIDE: B12i criterion 1 — can start now in B28b's freed slot. One file (`service.py`, 943 lines), no migration,
   contract or perf path. B33's diff touches no file under `invariants` or `bids` (checked by name). Its make gate
   waits until B33's gates are done.
-ASKS FOR THE OWNER:
-- The admin body cap: (A) 128 KiB in nginx + contract + setting, or (B) the contract says a product body must fit
-  64 KiB → unblocks the §4 No task yet row before Amharic products or B33's kits go on staging
+ASKS FOR THE OWNER (the admin body cap is decided: 128 KiB, the owner's "decide the best" of 5 Dec 2026):
 - The quiet slot (AC power, alone) for the owed gates and perf, now including B28b's `make perf AB=main` → closes
   B28b's §3 rows
 - At the next redeploy (optional): a 17 KiB body to drop-staging-api gets 413, not a 502 → closes the staging row
