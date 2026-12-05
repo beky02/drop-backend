@@ -40,15 +40,14 @@ test send left (B16b). M2: V14 / F11 builds on B26c. M3: B23f (the photo). Befor
   test (it would cover B33's and B34a's owed perf too); [B12f](B12f/spec.md) after it; [B12g](B12g/spec.md) — the
   timeout value; [B16f](B16f/spec.md) — until B12a or V14 reads delivery state.
 - **Your asks:** (1) Staging redeploy with B28b, B33 and B34a: between drops migrate 0025 then 0026, then the code;
-  re-import the admin Postman collection. (2) Your yes to drop-frontend syncing 0.13.44 with 0.13.43 at the start of F81 (0.13.43: yes, 5 Dec). (3) Your go for B35
-  and for B32. (4) B21j's D1. (5) Staging: the gateway's Health Check Path `/livez`?; B25e's deploy steps; the 4 Dec
-  checks. (6) A quiet slot for the owed gates and perf.
+  re-import the admin Postman collection. (2) Your go for B35 and for B32. (3) B21j's D1. (4) Staging: the gateway's Health Check
+  Path `/livez`?; B25e's deploy steps; the 4 Dec checks. (5) A quiet slot for the owed gates and perf.
 - **Owed before launch:** §3 — demo: the owed gates (B21d…B31a, B25d–e, B26c, B27c, B12c–d, B16g, B28a, B28b, B33,
   B34a) and perf (B20b…B31a, B25d–e, B28b, B33, B34a every test), the timed entries (B25, B30, B28b), full verify,
   rule 2/11, PRD; staging: the smoke checklist, the day-30 Postgres, 0017, 0020–0026; paid production: B20e, KYC;
   pilot: B18 A/B, B21a knee; launch: B12.
 - **Waiting on others:** drop-frontend: their sync of 0.13.39–0.13.42 (your yes given 5 Dec; at the start of F83,
-  after F78) and of 0.13.43 with 0.13.44 at the start of F81, after B34b (0.13.43: your yes, 5 Dec; not types-only: the poll read
+  after F78) and of 0.13.43 with 0.13.44 at the start of F81, after B34b (your yes to both, 5 Dec; not types-only: the poll read
   needs an area in their mocks); their next Vercel deploy
   after F83 waits on your staging redeploy; their 024 → `in-contract`; F75's merge. Your admin UI design → V14's
   plan. AfroMessage's sender name → production SMS. The media host → B23f.
