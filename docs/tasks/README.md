@@ -46,10 +46,10 @@ builds on B26c. M3: B23f (the photo). Before paid production: B20e, P5, KYC.
   B34a, B34b) and perf (B20b…B31a, B25d–e, B28b, B33, B34a and B34b every test), the timed entries (B25, B30, B28b),
   full verify, rule 2/11, PRD; staging: the smoke checklist, the day-30 Postgres, 0017, 0020–0027; paid production:
   B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12.
-- **Waiting on others:** drop-frontend: their sync of 0.13.39–0.13.42 (your yes given 5 Dec; at the start of F83,
-  after F78) and of 0.13.43 with 0.13.44 at the start of F81, which can start now (your yes to both, 5 Dec; not
-  types-only: the poll read and the vote need areas in their mocks); their next Vercel deploy after F83 waits on your
-  staging redeploy; their 024 → `in-contract`; F75's merge. Your admin UI design → V14's plan. AfroMessage's sender
+- **Waiting on others:** drop-frontend: 0.13.39–0.13.42 synced (their F83, merged in their local main `cae3ff4e`,
+  5 Dec, not pushed); 0.13.43 with 0.13.44 at the start of F81 when you resume their side (your yes to both, 5 Dec;
+  not types-only: the poll read and the vote need areas in their mocks); their next Vercel deploy with F83 waits on
+  your staging redeploy; their 024 → `in-contract`; F75's merge. Your admin UI design → V14's plan. AfroMessage's sender
   name → production SMS. The media host → B23f.
 
 ## Parked
