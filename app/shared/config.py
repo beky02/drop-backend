@@ -35,6 +35,9 @@ Env = Literal["dev", "test", "staging", "production"]
 # The deployments known not to be production (0001's `TEST_CREDIT` guard lists the same three). Anything else
 # is production: demo money and the paid-play guard fail closed (ADR-018 Decision 7, ADR-021 §4).
 NOT_PRODUCTION: Final = ("dev", "test", "staging")
+# B28b: the contract's body caps (16 KiB public, 64 KiB admin), the same as the ingress's.
+PUBLIC_MAX_BODY_BYTES: Final = 16 * 1024
+ADMIN_MAX_BODY_BYTES: Final = 64 * 1024
 
 
 def paid_play_allowed(drop_env: str, *, safer_play_enabled: bool) -> bool:
@@ -151,6 +154,12 @@ class Settings(BaseSettings):
     # /v1/admin/* and /healthz only. `all` (both) is for dev and tests: the API refuses it at startup in
     # staging and production.
     api_surface: Literal["public", "admin", "all"] = "all"
+    # B28b (contract 0.13.42): the API's own cap on a request body, the ingress's numbers (nginx's
+    # `client_max_body_size`, `infra/deploy/nginx/templates/`): 413 `VALIDATION` over it, before routing. The
+    # admin paths take the admin number, the webhook its own (`WEBHOOK_MAX_BODY_BYTES`), every other path the
+    # public one. Exactly these numbers in staging and production (`_body_cap_guard`).
+    public_max_body_bytes: int = Field(default=PUBLIC_MAX_BODY_BYTES, ge=1024, le=1024 * 1024)
+    admin_max_body_bytes: int = Field(default=ADMIN_MAX_BODY_BYTES, ge=1024, le=1024 * 1024)
 
     jwt_private_key_path: Path | None = None
     jwt_public_key_path: Path | None = None
@@ -630,8 +639,22 @@ class Settings(BaseSettings):
                 raise ValueError("SMS_SINK_URL must be https or on this host outside dev and test")
         self._sms_provider_guards()  # B16b, after B10's
         self._client_config_guards()  # B18, after the older guards (so their errors come first)
-        self._start_lead_guard()  # B25e, last
+        self._start_lead_guard()  # B25e
+        self._body_cap_guard()  # B28b, last
         return self
+
+    def _body_cap_guard(self) -> None:
+        """B28b: outside dev and test (fail closed) the caps are the contract's numbers. A lower one refuses
+        bodies the contract accepts (and nginx passes); a higher one misses staging's 413 and leaves
+        production's second line looser than nginx, its first."""
+        if self.drop_env in ("dev", "test"):
+            return
+        for name, contract in (
+            ("public_max_body_bytes", PUBLIC_MAX_BODY_BYTES),
+            ("admin_max_body_bytes", ADMIN_MAX_BODY_BYTES),
+        ):
+            if getattr(self, name) != contract:
+                raise ValueError(f"{name.upper()} must be {contract} in {self.drop_env} (the contract's cap)")
 
     def _start_lead_guard(self) -> None:
         """B25e: production (fail closed: any deployment not known to be dev, test or staging) never takes a

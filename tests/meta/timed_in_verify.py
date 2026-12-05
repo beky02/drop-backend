@@ -531,6 +531,30 @@ TIMED: dict[str, Timed] = {
         5000,
         327.4,
     ),  # measured at `_closed_after_answer`: the 400 after 327 ms of 5 s; the close 0.3 ms after it, of the 1 s asserted
+    "tests/integration/test_b28b_body_cap_socket.py::_answered_and_closed": Timed(
+        "measures",
+        "returns how long after the 413 the socket closed; both B28b socket tests assert it",
+    ),
+    "tests/integration/test_b28b_body_cap_socket.py::_served": Timed(
+        "guard",
+        "B28b: 5 s for uvicorn to start",
+        5000,
+        30.5,
+    ),  # measured (5 Dec 2026, this Mac on AC at load 4-5, 3 runs; a loaded `make verify` owed)
+    "tests/integration/test_b28b_body_cap_socket.py::test_length_over_the_cap_is_answered_before_the_body": Timed(
+        "bound",
+        "B28b: the 413 within 5 s while no body byte has come, then the close within 1 s (against the 5 s "
+        "keep-alive it rules out) while bytes keep coming",
+        5000,
+        90.0,
+    ),  # measured at `_answered_and_closed`: the slowest 413 of either test, 90 ms of 5 s; the close 0.1 ms of 1 s
+    "tests/integration/test_b28b_body_cap_socket.py::test_a_chunked_body_is_cut_at_the_cap": Timed(
+        "bound",
+        "B28b: the 413 within 5 s once 17 KiB chunks (5 ms apart) have come, then the close within 1 s while "
+        "they keep coming",
+        5000,
+        90.0,
+    ),  # measured at `_answered_and_closed`: the 413 after 90 ms of 5 s; the close 0.1 ms of the 1 s asserted
     "tests/integration/test_b09d_worker.py::test_bad_entries_are_discarded_and_jobs_run": Timed(
         "data", "`now` as a job's enqueue time"
     ),

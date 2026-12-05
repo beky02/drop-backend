@@ -11,9 +11,12 @@ Idempotency-Key):
   webhook (`/v1/webhooks/telebirr/payment`) is left to its own rule (8 KiB, 400, rate-limited, evidence kept).
 - `Content-Length` over the cap: 413 at once. The app isn't called and no byte of the body is read.
   `Connection: close`, so uvicorn doesn't drain the rest.
-- Otherwise (chunked, or no `Content-Length`): every `http.request` message is counted, and the first one past the cap
-  ends the read. The middleware sends its own 413 (`Connection: close`) in place of whatever the app answers.
-  At most one message past the cap is read, the one that crossed it.
+- `Content-Length` within the cap that frames the body: the request goes on untouched. That means only one, all
+  digits, and no `Transfer-Encoding` beside it. uvicorn (h11 and httptools) frames the body by it, so the body can't
+  carry more. Bids take this path.
+- Otherwise (chunked, or no `Content-Length`): the body is read here first, to its end or to the first message that
+  takes it past the cap (then 413, `Connection: close`). At most that one message past the cap is read. Read whole,
+  the messages are handed to the app as they came, then the server's own `receive` takes over.
 
 ## Decisions (recommended answers taken)
 - **D1, where: a middleware ahead of routing, not `JsonRequest`.** FastAPI reads `request.body()` (not `json()`) for
@@ -30,11 +33,12 @@ Idempotency-Key):
 - **D3, by path, not only by surface.** The admin test is `SurfaceGuard`'s (`_is_admin` on the route path).
   A public process applies only the 16 KiB. An admin process applies 64 KiB to its admin paths (`/healthz` is a
   GET). `API_SURFACE=all` (dev, test) applies each path's own number, as the two ingresses would.
-- **D4, the streamed overflow.** Before the answer starts, the counting `receive` raises `BodyTooLarge`. That's a
-  Starlette `HTTPException` 413, which FastAPI's body read re-raises instead of turning into its own 400. The
-  middleware drops what the app then sends and sends its own 413, so the answer doesn't depend on the route's error
-  handling. After the answer has started, the read ends as `http.disconnect`. No route streams today, but
-  Starlette's streaming responses listen on `receive` under uvicorn's ASGI 2.3.
+- **D4, a body without a framing length is read before routing**, up to the cap. A first draft counted bytes in
+  the app's `receive` instead, and swapped the app's answer for the 413. That draft missed a route that never reads
+  its body (`POST /live/ticket`, a 404): a chunked body there reached the route's dependencies. Reading first gives
+  every route the same 413 before any dependency. It needs no exception through FastAPI's body read and no answer
+  swap. FastAPI holds a body route's whole body anyway. The only stream reader, the webhook, is excluded. The cost
+  is nil for a framed body, which goes on untouched.
 - **D5, the answer:** `ProblemError(VALIDATION, 413, "the request body is over <cap> bytes", close=True)` as
   problem+json. It quotes no body byte (review F4's rule). Same `type`, `title`, `status` and `code` as nginx's
   (`problems.conf`), plus `detail`, `X-Request-ID`, `X-Server-Time`, CORS, and `Connection: close`. No log
@@ -55,27 +59,29 @@ Idempotency-Key):
 ## Acceptance criteria → tests
 | # | Criterion | Test(s) |
 |---|---|---|
-| 1 | Over the cap by `Content-Length` → 413 at once, nothing read, app not called | `tests/unit/test_b28b_body_cap.py::test_content_length_over_the_cap_is_413_at_once` |
-| 1 | Chunked: stops at the first message past the cap, never reads further | `::test_a_streamed_body_stops_at_the_first_chunk_past_the_cap` |
-| 1 | At the cap → accepted, read whole | `::test_at_the_cap_the_body_is_read_whole` (harness), `::test_public_at_the_cap_reaches_the_route` |
-| 1 | Public surface, no token and a valid one, by length and chunked; the 413's shape and headers | `::test_public_over_the_cap_is_413` (parametrized: length/chunked × no token/valid token; a valid token under the cap reaches the closed database: 503) |
+| 1 | Over the cap by `Content-Length` → 413 at once, nothing read, app not called (public, admin, a 404 path) | `tests/unit/test_b28b_body_cap.py::test_content_length_over_the_cap_is_413_at_once` |
+| 1 | Chunked: stops at the first message past the cap, never reads further; the app isn't called | `::test_a_streamed_body_stops_at_the_first_chunk_past_the_cap`, `::test_a_length_that_frames_nothing_is_counted` |
+| 1 | At the cap → accepted, read whole; a framed body goes on untouched | `::test_at_the_cap_a_streamed_body_is_read_whole`, `::test_a_framed_body_within_the_cap_goes_through_untouched`, `::test_public_at_the_cap_reaches_the_route`, `::test_a_disconnect_mid_body_reaches_the_app_as_it_came` |
+| 1 | Public surface, by length and chunked, with no token and a valid one, on a body route and a route without a body | `::test_public_over_the_cap_is_413` (path × how × token), `::test_a_valid_token_under_the_cap_reaches_the_dependency` (the same token under the cap: 503 from the closed database) |
+| 1 | The 413's shape and headers | `::test_the_413_is_the_apis_answer` |
 | 1 | Admin surface 64 KiB, no token and a valid admin token; at the cap → the route's own answer | `::test_admin_over_the_cap_is_413`, `::test_admin_at_the_cap_reaches_the_route` |
-| 1 | `all` takes each path's number; a route without a body parameter is refused too | `::test_all_surface_takes_each_paths_number`, `::test_a_route_without_a_body_is_refused_by_length` |
-| 1 | The 413 doesn't depend on the route's error handling; after the answer started, a disconnect | `::test_the_413_replaces_what_the_app_answers`, `::test_past_the_cap_after_the_answer_started_is_a_disconnect` |
+| 1 | `all` takes each path's number; a guard's 404 comes first; the middleware's place and settings | `::test_all_takes_each_paths_number`, `::test_a_path_a_guard_refuses_stays_404`, `::test_the_cap_sits_inside_the_guards` |
 | 1 | A real uvicorn (h11, httptools): the 413 before any body byte is sent, the socket closed; a chunked body cut at the cap | `tests/integration/test_b28b_body_cap_socket.py::test_length_over_the_cap_is_answered_before_the_body`, `::test_a_chunked_body_is_cut_at_the_cap` |
-| 2 | The webhook keeps its own rule | `::test_the_webhook_is_left_to_its_own_rule` + the webhook's files green: `tests/unit` webhook tests, `tests/integration/test_payment_webhook.py`, `test_b09_review_webhooks.py`, `test_b09d_storage.py`, `test_b09d_socket.py` |
-| 3 | Settings and their bounds | `tests/unit/test_b28b_body_cap.py::test_body_caps_settings` |
-| 3 | The contract and the app agree | `tests/contract` (drift, version), `tests/unit/test_api_surface.py` (contract version), `make check` |
+| 2 | The webhook keeps its own rule | `::test_the_webhook_is_left_to_its_own_rule`, `::test_the_webhook_route_keeps_its_answer` + the webhook's files green: `tests/unit` webhook tests, `tests/integration/test_payment_webhook.py`, `test_b09_review_webhooks.py`, `test_b09d_storage.py`, `test_b09d_socket.py` |
+| 3 | Settings and their bounds | `::test_the_caps_default_to_the_contracts_numbers`, `::test_staging_and_production_take_only_the_contracts_numbers`, `::test_dev_and_test_take_others_within_bounds` |
+| 3 | The contract and the app agree | `tests/contract` (drift, version; `test_b17_v2_contract.py` keeps 0.13.40's sentence), `tests/contract/test_b28b_contract.py` (the paragraph's numbers are the settings'), `tests/unit/test_api_surface.py` (contract version), `make check` |
 | 3 | The runbook row is corrected | review (docs) |
 
 ## Files
-- `app/entrypoints/api.py`: `BodyTooLarge`, `BodyCap`, `body_cap_of` (the cap per path), wired in `create_app`.
+- `app/entrypoints/api.py`: `BodyCap` (its `cap_of` per path), `OWN_BODY_CAP`, `_framing`, `_read_up_to`,
+  `_replayed`, `_too_large`, wired in `create_app`.
 - `app/shared/config.py`: the two settings and the staging/production guard.
 - `contracts/openapi.yaml` (0.13.42, the ingress paragraph), `contracts/CHANGELOG.md`.
 - `docs/runbooks/render-staging.md`: the "What is different from production" row.
 - `tools/selection.py`: the `api.py` comment names `BodyCap` (the file is already on the HTTP stack).
 - `tests/unit/test_b28b_body_cap.py` (new), `tests/integration/test_b28b_body_cap_socket.py` (new, slow: a
-  real uvicorn, no database), `tests/meta/timed_in_verify.py` (the socket test's guards and bound).
+  real uvicorn, no database), `tests/contract/test_b28b_contract.py` (new), `tests/meta/timed_in_verify.py`
+  (the socket test's guard and bounds).
 - No migration, no golden, no flag, no money path, no lock, no clock read in app code. No dependency.
 
 ## Backlog rows
@@ -88,8 +94,8 @@ left: B12a (the stall meter), B12b (`/docs` off, CF-Connecting-IP, CORS on the i
   `test_api_headers.py`, `test_json_body.py`, the webhook's unit and slow files above, `tests/contract`, and
   `tests/meta/test_b13_gate.py`.
 - Owed (BACKLOG §3): `make gate`, and `make perf AB=main`. `api.py` is the HTTP stack, and every bid now passes one
-  more ASGI layer: a header scan, a counting `receive`, and a `send` that checks one flag. `make verify` runs only
-  at the owner's word.
+  more ASGI layer: a path fold and a scan of its headers, then the request untouched. `make verify` runs only at the
+  owner's word.
 - Review: security-privacy and contract-keeper.
 
 ## Doc conflicts (listed, not silently resolved)
@@ -101,9 +107,11 @@ left: B12a (the stall meter), B12b (`/docs` off, CF-Connecting-IP, CORS on the i
 
 ## Risks
 - Keep-alive: a refusal leaves the body unread. `Connection: close` on every 413 (S2-14), proven on a real uvicorn.
-- Perf: one more layer per bid. Measured by the owed `make perf AB=main`. The cost is a header scan and two
-  closures.
-- A future streaming route: handled (D4), but no route streams today.
+- Perf: one more layer per bid. Measured by the owed `make perf AB=main`. The cost is a path fold and a header
+  scan.
+- A body without a framing length waits to be read whole (≤ the cap) before routing. A client that dribbles one
+  holds its request as long as it would have held a body route's read before. No route streams a request body but
+  the webhook, which is excluded.
 
 ## Owner decisions
 None (the contract's numbers). Coordination: the version order with B33 (D7).
