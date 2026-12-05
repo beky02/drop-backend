@@ -7,13 +7,22 @@ Walks the real app's routes, so a route added later without `ConsentedUserDep` (
 
 from __future__ import annotations
 
+import ast
 import inspect
+import textwrap
 
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
 
 from app.entrypoints.api import create_app
-from app.modules.auth.interface import admin_principal, consented_user, current_user, optional_user
+from app.modules.auth.interface import (
+    CurrentUserDep,
+    admin_principal,
+    consented_user,
+    current_user,
+    optional_user,
+    require_consent,
+)
 
 # Writes that are allowed before consent: the consent itself, the session endpoints, and the WebSocket ticket
 # (B08: the contract exempts it from the consent gate and the Idempotency-Key rule; B21a: it needs a session).
@@ -33,6 +42,11 @@ CONSENT_BY_BODY = {
     ("PATCH", "/v1/me/preferences"): "if not body.only_turns_off():",
     ("PUT", "/v1/awards/{dropId}/photo-consent"): "if body.show:",
 }
+# Writes that always need the consent but check it in their handler, after the body and the Idempotency-Key,
+# in the order the contract states for them (a dependency runs before FastAPI reads the header and the body).
+# B34b: the poll vote (plan D1), whose handler's first statement is the check
+# (tests/integration/test_b34b_vote_api.py::test_consent_and_the_order_of_checks proves the 403).
+CONSENT_IN_HANDLER = {("POST", "/v1/polls/{pollId}/votes")}
 
 
 def _calls(dependant: Dependant) -> set[object]:
@@ -61,7 +75,7 @@ def _write_routes() -> list[tuple[str, str, set[object]]]:
 def test_every_write_route_requires_consent() -> None:
     writes = _write_routes()
     assert writes, "no write routes found"
-    exempt = EXEMPT | set(CONSENT_BY_BODY)
+    exempt = EXEMPT | set(CONSENT_BY_BODY) | CONSENT_IN_HANDLER
     ungated = [
         f"{m} {p}"
         for m, p, calls in writes
@@ -92,6 +106,40 @@ def test_routes_whose_body_decides_call_the_consent_check() -> None:
                 source = inspect.getsource(route.endpoint)
                 assert "require_consent(request, user)" in source, (method, path)
                 assert CONSENT_BY_BODY[(method, path)] in source, (method, path)
+
+
+def test_routes_that_check_consent_in_the_handler_do_so_first() -> None:
+    """B34b plan D1: a `CONSENT_IN_HANDLER` route takes a session (never anonymous), not the blanket gate, and
+    its handler's first statement (after the docstring) is `require_consent(request, user)`, so no branch can
+    skip it and nothing runs before it. Hardened (security review NIT 1): the name is the gate's own function,
+    the endpoint isn't wrapped (a wrapper could run first; `getsource` reads through it), its one decorator is
+    the route's, and `user` is the session parameter."""
+    by_route = {(m, p): calls for m, p, calls in _write_routes()}
+    found = set()
+    for ctx in iter_route_contexts(create_app().routes):
+        route, path = ctx.original_route, str(ctx.path or "")
+        if not isinstance(route, APIRoute):
+            continue
+        for method in set(ctx.methods or set()):
+            if (method, path) not in CONSENT_IN_HANDLER:
+                continue
+            found.add((method, path))
+            assert current_user in by_route[(method, path)], (method, path)
+            assert consented_user not in by_route[(method, path)], (method, path)
+            endpoint = route.endpoint
+            assert inspect.unwrap(endpoint) is endpoint, (method, path)
+            assert endpoint.__globals__["require_consent"] is require_consent, (method, path)
+            session = inspect.signature(endpoint, eval_str=True).parameters["user"].annotation
+            assert session is CurrentUserDep, (method, path)  # the object itself (security re-read NIT 2)
+            (func,) = ast.parse(textwrap.dedent(inspect.getsource(endpoint))).body
+            assert isinstance(func, ast.AsyncFunctionDef | ast.FunctionDef), (method, path)
+            assert len(func.decorator_list) == 1, (method, path)
+            assert ast.unparse(func.decorator_list[0]).startswith(f"router.{method.lower()}("), (method, path)
+            body = [
+                s for s in func.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))
+            ]
+            assert ast.unparse(body[0]) == "require_consent(request, user)", (method, path)
+    assert found == CONSENT_IN_HANDLER
 
 
 def test_b04_writes_are_gated_and_exemptions_exist() -> None:

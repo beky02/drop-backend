@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.43
+  version: 0.13.44
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -178,7 +178,8 @@ info:
       `POST /admin/users/search` per admin), `POST /auth/refresh` (per session;
       unknown tokens per client IP; a used token is never limited, so reuse detection, or the one lost-answer
       retry, always answers),
-      `/me/*` writes (per user), joining/leaving a drop (per user), `POST /wallet/topups` (per user, and at most 5 new
+      `/me/*` writes and the poll vote (`POST /polls/{pollId}/votes`, 0.13.44: one bucket per user), joining/leaving a
+      drop (per user), `POST /wallet/topups` (per user, and at most 5 new
       orders in 15 minutes and 20 in an Addis Ababa day, so its `Retry-After` can be hours),
       webhook bodies that count as unverified (per client IP, per IPv6 /48 and overall; see that operation:
       also a signed one for another merchant or over the size limit; a signed payment or refund notify for this
@@ -261,7 +262,9 @@ tags:
   - name: awards
   - name: winners
   - name: polls
-    description: '"You pick the next prize" (B34a, 0.13.43): the current poll, shared and token-less'
+    description: >-
+      "You pick the next prize" (B34a, 0.13.43): the current poll, shared and token-less; and (B34b, 0.13.44) the
+      vote, one per player and private (your choice is on `GET /me`)
   - name: live
   - name: support
   - name: public
@@ -825,7 +828,7 @@ paths:
   /me:
     get:
       tags: [me]
-      summary: Profile, limits, today's spend, preferences, break status, your stats, Home's Get started
+      summary: Profile, limits, today's spend, preferences, break status, your stats, Home's Get started, your poll vote
       responses:
         "200":
           description: Me
@@ -2217,7 +2220,7 @@ paths:
         flight (the read the server can share, with no Authorization header and no query, has its own) and a time
         limit on the read: over either, 503 at once, nothing changed. No rate limit at the
         ingress (as `GET /drops`: the Home reads it on every open). No socket event: read it with the Home's
-        lists.
+        lists. Vote with `POST /polls/{pollId}/votes` (B34b); your own choice is `Me.openPollChoice`, never here.
       security: []
       responses:
         "200":
@@ -2232,6 +2235,88 @@ paths:
                   poll:
                     oneOf: [{ $ref: "#/components/schemas/Poll" }, { type: "null" }]
         "503": { $ref: "#/components/responses/Busy" }
+
+  /polls/{pollId}/votes:
+    parameters: [{ $ref: "#/components/parameters/PollId" }]
+    post:
+      tags: [polls]
+      summary: Vote in the current poll, once (B34b)
+      description: >-
+        One vote per player per poll, never changed: pick one option of the poll `GET /polls/current` shows (its
+        `Poll.id` in the path, a `PollOption.id` in the body). The order of the checks: the session (401, or 403 for
+        a suspended or closed account), then the body and the Idempotency-Key header (422), then the consent (403),
+        then the rate limit (429, the `/me/*` writes' bucket, one per user). Then, with the key held: a retry with
+        the key of a 201 gets that stored 201 first (even after the poll's end); then, in this order, a poll that is
+        unknown or that players never saw (not opened yet, set aside without being opened, or still open and before
+        its `opensAt`) is 404; a poll staff closed, or one past its `endsAt` by the server's clock, is 410, whatever
+        a shared copy of `GET /polls/current` still shows (the vote decides; it is final: a poll never reopens); an
+        option that isn't one of this poll's is 422; a second vote in the poll with another key is 409 and your
+        first choice stands. After the end a repeated vote is 410, not 409. **201** `{poll, choice}`: the poll as
+        `GET /polls/current` shows it with your vote counted (write it over your copy: no need to read again; it is
+        your own answer, never shared; a shared copy you read next may be up to 30 s older, its totals a vote or
+        more behind), and your choice (write it into your `Me.openPollChoice`). **Private:** only you ever see your
+        choice (this answer and your own `GET /me`); everyone sees the totals. A retry with the same Idempotency-Key returns
+        the stored 201 (its totals as they were then); the same key with another option or on another poll is 422;
+        an error is never stored, so a retry decides again. 503 + `Retry-After` when a request with this key is
+        still in progress or the server is briefly busy (also a slow read of the totals after the vote): nothing
+        changed, retry with the same key.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [optionId]
+              additionalProperties: false
+              properties:
+                optionId: { type: string, format: uuid, description: "A `PollOption.id` of this poll" }
+      responses:
+        "201":
+          description: Your vote is in
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [poll, choice]
+                additionalProperties: false
+                properties:
+                  poll: { $ref: "#/components/schemas/Poll" }
+                  choice: { $ref: "#/components/schemas/PollChoice" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/ConsentRequired" }
+        "404":
+          description: >-
+            NOT_FOUND: no such poll, or one players never saw (not opened yet, set aside without being opened, or
+            still open and before its `opensAt`). Nothing was stored.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: >-
+            ALREADY_VOTED: you already voted in this poll (with another Idempotency-Key). Your first choice stands
+            and nothing was stored: show it (`Me.openPollChoice`; read `GET /me` if your copy is null or for another
+            poll).
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "410":
+          description: >-
+            POLL_CLOSED: the poll is over, closed by staff or past its `endsAt` by the server's clock, and final for
+            this poll (it never reopens). Nothing was stored. Hide its section now, even while a shared copy of
+            `GET /polls/current` still shows it (up to 30 s); the next poll comes with the Home's lists.
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: >-
+            VALIDATION (an option that isn't one of this poll's, a body that isn't exact, a `pollId` that isn't a
+            UUID, or the Idempotency-Key rules)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
 
   /share/{code}:
     parameters:
@@ -3781,6 +3866,8 @@ components:
         - ENTRY_FEE_ACK_REQUIRED
         - NAME_REQUIRED
         - NAME_LOCKED
+        - ALREADY_VOTED
+        - POLL_CLOSED
 
     Problem:
       type: object
@@ -3901,7 +3988,7 @@ components:
       required: [userId, handle, displayName, phoneMasked, kycLevel, consentVersion, consentRequired,
                  currentConsentVersion, preferences, limits, breakUntil, excludedUntil, freeTokens,
                  entryFeeAcknowledged, unreadNotifications, phoneMaskedOwn, verification, pendingClaim,
-                 handleChangeableAt, stats, onboarding]
+                 handleChangeableAt, stats, onboarding, openPollChoice]
       properties:
         userId: { type: string, format: uuid }
         handle: { type: string, example: Selam_42 }
@@ -3979,6 +4066,16 @@ components:
           properties:
             dropJoined: { type: boolean, description: "You joined a drop: `stats.dropsJoined` > 0" }
             checklistHidden: { type: boolean, description: "= preferences.homeChecklistHidden" }
+        openPollChoice:
+          oneOf: [{ $ref: "#/components/schemas/PollChoice" }, { type: "null" }]
+          description: >-
+            Your vote in the poll `GET /polls/current` shows now (B34b, 0.13.44): opened by staff, from its `opensAt`
+            until before its `endsAt` by the server's clock. Null when you haven't voted in it, or when no poll is
+            current (none open, or it ended or was closed). Only ever in your own `GET /me`. Draw the vote section
+            from `GET /polls/current` and your choice from here: a shared copy of that read may show a poll up to 30 s
+            after it ended while this is already null (a vote then answers 410). After a vote, write the vote
+            answer's `choice` here: no need to read `GET /me` again. Show it only when its `pollId` is the shown
+            `Poll.id`; otherwise (a copy from an earlier poll in the same session) treat it as not voted.
         pendingClaim:
           type: [object, "null"]
           description: >-
@@ -5399,6 +5496,16 @@ components:
           maxItems: 6
           items: { $ref: "#/components/schemas/PollOption" }
           description: In the poll's order (show them in this order)
+    PollChoice:
+      type: object
+      description: >-
+        Your own vote (B34b, 0.13.44): the option you picked in a poll. Only ever sent to you (the vote's 201 and
+        your own `GET /me`, `Me.openPollChoice`); no other answer says who voted for what.
+      required: [pollId, optionId]
+      additionalProperties: false
+      properties:
+        pollId: { type: string, format: uuid }
+        optionId: { type: string, format: uuid, description: "A `PollOption.id` of that poll" }
     PollOption:
       type: object
       required: [id, label, votes, percent]

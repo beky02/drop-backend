@@ -9,7 +9,8 @@ D5: withdrawing is never gated): the route takes a session, its body is parsed f
 `require_consent` unless `PreferencesPatch.only_turns_off()` (403), then the rate limit (429). `/me` (B22d)
 adds the owner's own mask, how the account was proved, the oldest open prize claim (`claims.interface`, its
 status only) and when the 30-day rename rule next allows a rename; B22e the caller's own counts and Home's
-"Get started" (`me_stats.py`), all in its one snapshot. Writes take the
+"Get started" (`me_stats.py`); B34b the caller's own vote in the current poll (`polls.interface`, one lookup
+on its primary key), all in its one snapshot. Writes take the
 Idempotency-Key's lock without waiting
 (`lock_key_nowait`, B21e: held by a same-key request still running → 503 at once), lock the `users` row,
 replay a stored response for a repeated key, store the new one, and write audit last. Writes are rate limited
@@ -41,6 +42,7 @@ from app.modules.auth.interface import ConsentedUserDep, CurrentUserDep, HandleC
 from app.modules.claims.interface import pending_claim
 from app.modules.limits.interface import LimitsOut, limits_view
 from app.modules.notifications.interface import InboxOut, ReadIn, mark_read, page, unread_count
+from app.modules.polls.interface import PollChoiceOut, open_poll_choice
 from app.modules.users import me_stats, my_drops, rename, service
 from app.modules.users.schemas import (
     ConsentIn,
@@ -76,6 +78,7 @@ async def get_me(request: Request, user: CurrentUserDep) -> MeOut:
         unread = await unread_count(conn, user.user_id, now)
         claim = await pending_claim(conn, user.user_id)
         stats = await me_stats.read(conn, user.user_id, now)  # B22e: the month from this snapshot's clock
+        choice = await open_poll_choice(conn, user.user_id, now)  # B34b: the poll current at `now`
     changed = None if profile.handle_changed_at is None else to_ms(profile.handle_changed_at)
     changeable = next_handle_change(changed, to_ms(now))  # B16e's rule; None = allowed now
     return MeOut(
@@ -110,6 +113,9 @@ async def get_me(request: Request, user: CurrentUserDep) -> MeOut:
         onboarding=MeOnboardingOut(
             drop_joined=stats.drop_joined, checklist_hidden=profile.preferences.home_checklist_hidden
         ),
+        open_poll_choice=None
+        if choice is None
+        else PollChoiceOut(poll_id=choice.poll_id, option_id=choice.option_id),
     )
 
 

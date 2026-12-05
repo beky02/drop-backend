@@ -80,6 +80,8 @@ class ErrorCode(StrEnum):
     ENTRY_FEE_ACK_REQUIRED = "ENTRY_FEE_ACK_REQUIRED"  # B20b (0.13.18): the one-time tick
     NAME_REQUIRED = "NAME_REQUIRED"  # B23d (0.13.16): the claim's typed recipient name
     NAME_LOCKED = "NAME_LOCKED"
+    ALREADY_VOTED = "ALREADY_VOTED"  # B34b (0.13.44): 409, one vote per player per poll
+    POLL_CLOSED = "POLL_CLOSED"  # B34b: 410, closed by staff or past its `endsAt` by the database clock
 
 
 def problem_type(code: ErrorCode) -> str:

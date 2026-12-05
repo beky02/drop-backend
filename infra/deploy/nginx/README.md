@@ -52,7 +52,8 @@ at it; the rest needs the API's cooperation (`TRUSTED_PROXY_IPS` = that LB).
    `/v1/drops`, `/v1/wallet`, `/v1/awards/`, `/v1/support/cases`, `/v1/public/`, `/v1/live/ticket`, `/v1/live`,
    `/v1/winners`, `/v1/config`, `/v1/webhooks/telebirr/payment`, since B23e the phone login's exact paths
    `/v1/auth/otp/request`, `/v1/auth/otp/verify`, `/v1/auth/signup`, `/v1/auth/logout`, `/v1/handles/check`,
-   `/v1/handles/suggest`, and since B34a the exact path `/v1/polls/current`; B34b adds the vote's), matched on
+   `/v1/handles/suggest`, since B34a the exact path `/v1/polls/current`, and since B34b the vote's exact path
+   `/v1/polls/<a UUID>/votes`), matched on
    the **normalised** path. `/v1/admin` is never one of them, nor `/d/` or
    `/v1/share/` (the share host's).
 2. **Refuse** an encoded `/`, `.`, `\` or NUL (`%2F`, `%2E`, `%5C`, `%00`, any case), `//`, a `.` or `..`
@@ -70,7 +71,8 @@ at it; the rest needs the API's cooperation (`TRUSTED_PROXY_IPS` = that LB).
    A per-address cap on sockets at once (generous).
 6. **Public log reads** (`GET /v1/drops/{id}/bids`, `/v1/public/*`, and since B23a `GET /v1/winners`): a
    per-address rate limit. Never on `POST /v1/drops/{id}/bids`, nor on `GET /v1/polls/current` (B34a: read on
-   every Home open, like `/v1/drops`; the API keeps a shared copy for 30 s and caps its own reads). `/v1/winners` carries a free-text `?q=` that
+   every Home open, like `/v1/drops`; the API keeps a shared copy for 30 s and caps its own reads), nor on the
+   vote `POST /v1/polls/{id}/votes` (B34b: authenticated, the API limits it per user with the `/me/*` writes). `/v1/winners` carries a free-text `?q=` that
    people may fill with a phone number: its error log is `emerg` only (an upstream error line quotes the
    request), and the access log has the path without the query.
 7. **The webhook path** takes telebirr's addresses only.

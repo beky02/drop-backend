@@ -1,7 +1,7 @@
 # modules/users
 
 Owns `users`, **including the preference columns** (plan D4: `modules/preferences` is folded in here).
-**Task:** B04, B16, B16c, B16d, B16e, B20b, B22b, B22d, B22e · **Status:** done. Import `app.modules.users.interface` only.
+**Task:** B04, B16, B16c, B16d, B16e, B20b, B22b, B22d, B22e, B34b · **Status:** done. Import `app.modules.users.interface` only.
 
 - `upsert_from_telebirr(conn, identity, now)`. It is keyed on `telebirr_open_id`, and it refuses **before writing anything**:
   - 401 `UNAUTHENTICATED`: the MSISDN isn't an Ethiopian mobile number. It is stored E.164 via `core.phone.normalize_msisdn`.
@@ -172,6 +172,10 @@ snapshot with the rest (`db_now_ms` first; no lock, no write):
 - `handleChangeableAt`: `core.handles.next_handle_change(handle_changed_at, now)` (B16e's 30 days), or `now` when
   that is None. The rename's other refusal (in a LIVE or PAUSED drop) isn't in it.
 - `stats` and `onboarding` are B22e's (below).
+- `openPollChoice` (B34b, contract 0.13.44): `polls.interface.open_poll_choice`, the caller's own
+  `{pollId, optionId}` in the poll `GET /polls/current` shows (OPEN and inside its times by `clock_timestamp()`),
+  else null: one statement through `polls_one_open` and `poll_votes`' primary key `(poll_id, user_id)`
+  (`tests/integration/test_b34b_me_choice.py` pins the plan). Only in the owner's own `/me`.
 
 **The consent-free opt-out** (plan D5; the contract's "withdrawing is never consent-gated"): `PATCH /me/preferences`
 takes a session (`CurrentUserDep`), and FastAPI parses the body first (422). Then

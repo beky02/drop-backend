@@ -99,7 +99,6 @@ def test_the_admin_operations(contract: dict[str, Any]) -> None:
 
 def test_the_info_rules_name_the_poll(contract: dict[str, Any]) -> None:
     info = _flat(contract["info"]["description"])
-    assert contract["info"]["version"] == "0.13.43"
     # the ingress limits the public log reads per address, never the current poll (security review m2)
     assert "(`GET /drops/{dropId}/bids`, `/public/*` and `GET /winners`, per client address)" in info
     roles = (

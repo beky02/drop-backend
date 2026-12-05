@@ -254,6 +254,7 @@ _SNAPSHOT_SQL: dict[str, str] = {
     "refresh_used": "SELECT count(*) FROM refresh_tokens WHERE used_at IS NOT NULL",
     "users": "SELECT count(*) || ':' || count(entry_fee_ack_at) FROM users",  # B20b: a stray tick shows
     "audit": "SELECT count(*) FROM audit_log",
+    "poll_votes": "SELECT count(*) FROM poll_votes",  # B34b: the vote
 }
 
 

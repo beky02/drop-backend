@@ -9,6 +9,10 @@
 - **Status** (`status_at`): a poll is DRAFT, OPEN or CLOSED (`polls.status`). An OPEN poll is closed from
   its `ends_at` on, with no job (plan D5): the public read and the vote both decide by the database clock.
   `is_current` is what `GET /polls/current` shows: an OPEN poll from its `opens_at` until before its end.
+- **The vote** (`vote_refusal`, B34b plan D5): why a vote is refused, or None when it is taken (exactly when
+  `is_current`). A poll players never saw is `NOT_FOUND`: a DRAFT, a DRAFT set aside without being opened
+  (CLOSED with no `opened_at`), or an OPEN poll before its `opens_at`. A poll they saw end is `POLL_CLOSED`:
+  closed by staff, or OPEN from its `ends_at` on.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ from typing import Final, Literal
 from app.core.money import require_int
 
 PollStatus = Literal["DRAFT", "OPEN", "CLOSED"]
+VoteRefusal = Literal["NOT_FOUND", "POLL_CLOSED"]
 STATUSES: Final[tuple[PollStatus, ...]] = ("DRAFT", "OPEN", "CLOSED")  # = migration 0026's CHECK
 MIN_OPTIONS: Final = 2  # spec §5: 2–6 options
 MAX_OPTIONS: Final = 6
@@ -65,3 +70,25 @@ def is_current(status: PollStatus, *, opens_at_ms: int, ends_at_ms: int, now_ms:
     the database clock, as `modules/polls`' read and 0026's vote guard decide."""
     require_int(opens_at_ms, "opens_at_ms")
     return status_at(status, ends_at_ms=ends_at_ms, now_ms=now_ms) == "OPEN" and opens_at_ms <= now_ms
+
+
+def vote_refusal(
+    status: PollStatus, *, opened: bool, opens_at_ms: int, ends_at_ms: int, now_ms: int
+) -> VoteRefusal | None:
+    """Why a vote in this poll is refused at `now_ms` (the database clock), or None when it is taken:
+    exactly when `is_current` (module docstring). `opened`: the poll has an `opened_at` (0026 pairs it with
+    the status: a DRAFT never has one, an OPEN poll always does; anything else raises `ValueError`)."""
+    if type(opened) is not bool:
+        raise TypeError("opened must be a bool")
+    if status not in STATUSES:
+        raise ValueError(f"unknown poll status {status!r}")
+    if (status == "DRAFT" and opened) or (status == "OPEN" and not opened):
+        raise ValueError(f"a {status} poll is never {'opened' if opened else 'unopened'}")
+    require_int(opens_at_ms, "opens_at_ms")
+    if not opened:
+        return "NOT_FOUND"  # a DRAFT, or one set aside without being opened: players never saw it
+    if status_at(status, ends_at_ms=ends_at_ms, now_ms=now_ms) == "CLOSED":
+        return "POLL_CLOSED"
+    if now_ms < opens_at_ms:
+        return "NOT_FOUND"  # opened ahead of its time: not shown yet
+    return None

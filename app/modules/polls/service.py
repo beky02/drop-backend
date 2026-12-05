@@ -1,4 +1,5 @@
-"""Polls (B34a): the current poll, and the admin's create, open, close and list. The admin routes
+"""Polls (B34a): the current poll, and the admin's create, open, close and list; (B34b) the vote and the
+voter's own choice. The admin routes
 (`modules/admin/polls_router.py`) hold the Idempotency-Key and write the audit rows; these functions run
 inside their transaction. Every time is the database clock (rule 2): `db_now_ms` after the poll row's lock,
 and `guard_poll` stamps `opened_at` / `closed_at` itself.
@@ -6,6 +7,14 @@ and `guard_poll` stamps `opened_at` / `closed_at` itself.
 Locks (plan D10): only the poll row (`FOR UPDATE` in open and close), outside the drop and payment lock
 orders. Open closes an ended OPEN poll first (its row), so the one-OPEN index counts only a live one; of two
 opens at once the second's update meets the index (23505) and is refused (409 `INVALID_STATE`).
+
+The vote (B34b plan D4–D7), inside the route's transaction after its key: the poll's row read plainly and
+the database clock → `core.polls.vote_refusal` (404 / 410) before any lock, so an ended poll's votes never
+lock it; then the row `FOR SHARE` and the clock again, after the lock (rule 2) → the same rule → the option
+must be the poll's (422) → the insert (`guard_poll_vote` is the backstop: its 55000 is 410, only the clock can
+have moved; nothing inserted is 409 `ALREADY_VOTED`) → the statement limit, set only now (so it never caps the
+insert's lock wait) → the poll's totals, read by id (a vote right before `ends_at` still answers its poll). No
+audit row (the vote is private and the audit log permanent) and no `users` row lock.
 """
 
 from __future__ import annotations
@@ -17,14 +26,14 @@ from datetime import datetime, timedelta
 from typing import Any, Final
 
 from sqlalchemy import Row
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.clock import to_ms
 from app.core.hashchain import iso_ms
-from app.core.polls import MAX_OPTIONS, MIN_OPTIONS, PollStatus, percents, status_at
+from app.core.polls import MAX_OPTIONS, MIN_OPTIONS, PollStatus, percents, status_at, vote_refusal
 from app.modules.polls import repo
-from app.shared.db import db_now_ms, sqlstate_of
+from app.shared.db import constraint_of, db_now_ms, sqlstate_of
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
 
@@ -34,6 +43,10 @@ READ_TIMEOUT_MS: Final = 2000  # the public read's statement limit, as `/winners
 QUERY_CANCELED: Final = "57014"
 _UNIQUE: Final = "23505"  # `polls_one_open`: another poll was opened at the same time
 _CHECK: Final = "23514"  # `guard_poll`: the end passed between the check and the update
+VOTE_READ_TIMEOUT_MS: Final = READ_TIMEOUT_MS  # B34b: the vote answer's read of the totals (57014 → 503)
+_NOT_OPEN: Final = "55000"  # `guard_poll_vote`: the poll isn't open for votes (only the clock moved)
+_FOREIGN_KEY: Final = "23503"
+_OPTION_KEY: Final = "poll_votes_poll_id_option_id_fkey"  # 0026's composite key: an option of another poll
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +78,20 @@ class Poll:
 
     def status_at(self, now: datetime) -> PollStatus:
         return status_at(self.status, ends_at_ms=to_ms(self.ends_at), now_ms=to_ms(now))
+
+
+@dataclass(frozen=True, slots=True)
+class Choice:
+    """A player's own vote (`PollChoice`): only ever shown to that player (B34b plan D11)."""
+
+    poll_id: uuid.UUID
+    option_id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True)
+class Voted:
+    poll: Poll  # its totals with the vote counted
+    choice: Choice
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,3 +246,80 @@ async def close_poll(conn: AsyncConnection, poll_id: uuid.UUID) -> Closed:
     closed = await repo.set_status(conn, poll_id, "CLOSED")
     (poll,) = await _with_options(conn, [closed])
     return Closed(poll=poll, from_status=row.status, now=now)
+
+
+# ------------------------------------------------------------------ B34b: the vote and the voter's choice
+def choice_body(choice: Choice) -> dict[str, str]:
+    """The contract's `PollChoice`."""
+    return {"pollId": str(choice.poll_id), "optionId": str(choice.option_id)}
+
+
+def vote_body(voted: Voted) -> dict[str, Any]:
+    """The vote's 201: `{poll, choice}`."""
+    return {"poll": public_poll(voted.poll), "choice": choice_body(voted.choice)}
+
+
+def _unknown() -> ProblemError:
+    return ProblemError(ErrorCode.NOT_FOUND, 404, "no such poll")
+
+
+def _poll_closed() -> ProblemError:
+    return ProblemError(ErrorCode.POLL_CLOSED, 410, "voting in this poll has ended")
+
+
+def _other_option() -> ProblemError:
+    detail = "this option isn't one of the poll's"
+    return ProblemError(
+        ErrorCode.VALIDATION,
+        422,
+        detail,
+        errors=[{"loc": ["body", "optionId"], "msg": detail, "type": "poll.option"}],
+    )
+
+
+def _check(row: Row[Any] | None, now: datetime) -> Row[Any]:
+    """`core.polls.vote_refusal` at `now` (the database clock): 404 or 410, else the row."""
+    if row is None:
+        raise _unknown()
+    refusal = vote_refusal(
+        row.status,
+        opened=row.opened_at is not None,
+        opens_at_ms=to_ms(row.opens_at),
+        ends_at_ms=to_ms(row.ends_at),
+        now_ms=to_ms(now),
+    )
+    if refusal == "NOT_FOUND":
+        raise _unknown()
+    if refusal == "POLL_CLOSED":
+        raise _poll_closed()
+    return row
+
+
+async def vote(conn: AsyncConnection, poll_id: uuid.UUID, option_id: uuid.UUID, user_id: uuid.UUID) -> Voted:
+    """One vote per player per poll (module docstring for the order). Raises `ProblemError` 404, 410, 422 or
+    409 `ALREADY_VOTED`; a 57014 from the totals' read leaves as a `DBAPIError` for the route (503)."""
+    _check(await repo.get(conn, poll_id), await db_now_ms(conn))  # before any lock
+    row = _check(await repo.share(conn, poll_id), await db_now_ms(conn))  # the clock after the lock (rule 2)
+    if not await repo.has_option(conn, poll_id, option_id):
+        raise _other_option()
+    try:
+        inserted = await repo.insert_vote(conn, poll_id, option_id, user_id)
+    except DBAPIError as exc:
+        if sqlstate_of(exc) == _NOT_OPEN:  # the guard: the clock passed `ends_at` since the check
+            raise _poll_closed() from None
+        if sqlstate_of(exc) == _FOREIGN_KEY and constraint_of(exc) == _OPTION_KEY:  # pragma: no cover
+            raise _other_option() from None  # the route's check decides first; any other key is a 500
+        raise
+    if not inserted:
+        raise ProblemError(ErrorCode.ALREADY_VOTED, 409, "you already voted in this poll")
+    await repo.limit_statements(conn, VOTE_READ_TIMEOUT_MS)  # after the insert (B34a concurrency NIT 1)
+    (poll,) = await _with_options(conn, [row])  # by id: the totals with this vote, as the public read shows
+    return Voted(poll=poll, choice=Choice(poll_id=poll_id, option_id=option_id))
+
+
+async def open_poll_choice(conn: AsyncConnection, user_id: uuid.UUID, now: datetime) -> Choice | None:
+    """`Me.openPollChoice`: the caller's vote in the poll `GET /polls/current` shows at `now` (OPEN and inside
+    its times; `now` is `GET /me`'s one database clock reading), or None; one statement on the primary key
+    `(poll_id, user_id)`."""
+    row = await repo.open_choice(conn, user_id, now)
+    return None if row is None else Choice(poll_id=row.poll_id, option_id=row.option_id)
