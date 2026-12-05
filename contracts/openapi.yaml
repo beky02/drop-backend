@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.40
+  version: 0.13.42
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -134,7 +134,13 @@ info:
       header too long to read, are nginx's own pages, with no problem body and no `Cache-Control`: treat a 502 or 504
       as a lost answer. This whole paragraph is production's (0.13.40): staging has no such ingress, so none of these
       answers comes from one there (the API's own answers still apply); a 502 or 504 from the host in front of
-      staging is a lost answer too.
+      staging is a lost answer too. The API caps request bodies itself as well, at the same numbers, wherever it
+      runs (0.13.42): a body over 16 KiB (16,384 bytes), or over 64 KiB (65,536) on the admin endpoints, is answered
+      413 `VALIDATION` before the token, the Idempotency-Key or the body is checked, so nothing was changed, and the
+      connection is closed after the answer (`Connection: close`). In production the ingress answers first; on
+      staging this is the only 413. It is the API's own answer, so unlike the ingress's it carries a `detail`,
+      `X-Request-ID`, `X-Server-Time` and, for an allowlisted origin, the CORS headers. The webhook keeps its own
+      rule (see its operation: 400 over 8 KiB at the API).
     - Server time and CORS (0.13.1): every REST answer from the API carries `X-Server-Time`, the server's clock in
       epoch milliseconds, the same database-clock estimate as the live socket's `serverTime` (the offset for
       countdowns outside the live room: `serverTime − (sentAt + rtt/2)`, from the lowest-round-trip answers, as with

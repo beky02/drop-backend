@@ -1,5 +1,24 @@
 # Contract changelog
 
+## 0.13.42 — 2026-12-05
+Patch bump (after B33's 0.13.41). B28b (5 Dec 2026; from B28a's reviews: staging has no nginx in front, and nothing
+in the API capped a request body but the webhook's 8 KiB, so a body of any size was read whole): **the API caps
+request bodies itself, at the ingress's numbers.** Not breaking: no operation, field, status, `ErrorCode`, WS event,
+migration or golden change; descriptions only. Production is unchanged for clients (nginx answers first; the API's
+cap is its second line).
+- **The ingress paragraph (info):** a new sentence. Wherever it runs, the API answers a body over 16 KiB (16,384
+  bytes), or over 64 KiB (65,536) on the admin endpoints, with 413 `VALIDATION` before the token, the
+  Idempotency-Key or the body is checked (nothing was changed), by its `Content-Length` or, for a body without one,
+  as soon as the bytes read pass the cap, and closes the connection after the answer (`Connection: close`). A body of
+  exactly the cap is accepted. In production the ingress answers first; on staging the API's is the only 413. The
+  API's answer has the ingress's `type`, `title`, `status` and `code`, and unlike the ingress's it carries a `detail`,
+  `X-Request-ID`, `X-Server-Time` and, for an allowlisted origin, the CORS headers. The 0.13.40 sentence ("This whole
+  paragraph is production's") stands.
+- **The webhook** keeps its own rule (its operation, unchanged): 400 over 8 KiB at the API, never this 413.
+- **Frontend:** nothing to build. No mini-app or console body comes near the caps (the largest public body is a
+  support case of 2,000 characters). A 413 `VALIDATION` is final: don't retry it. No request is answered.
+  **Sync 0.13.42:** generated types unchanged (info only); marks unchanged.
+
 ## 0.13.40 — 2026-12-04
 Patch bump (after B28a's 0.13.39). B25e (4 Dec 2026; the owner's ask in /pm's session: a test drop on staging should
 be able to start about 5 minutes after it is made): **the start lead is the server's setting, 15 minutes by default
