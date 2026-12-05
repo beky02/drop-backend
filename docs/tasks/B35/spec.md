@@ -32,7 +32,8 @@ reaches that account. A new number goes on to the usual sign-up: handle, 18+ and
 
 ## Scope
 1. **Start:** `POST /auth/telegram/start`, token-less.
-   - It returns `{deepLink, statusToken, expiresAt}`, where `deepLink` is `https://t.me/<bot>?start=<nonce>`.
+   - It returns `{deepLink, statusToken, matchCode, expiresAt}`, where `deepLink` is `https://t.me/<bot>?start=<nonce>`
+     and `matchCode` is the 2-digit code the sheet shows (question (a)).
    - The nonce and the status token are separate random secrets (at least 128 bits each), stored only hashed, single use,
      and valid for 5 minutes (a setting).
    - The nonce travels through Telegram, so anyone holding the link sees it. The status token goes only to the client
@@ -41,7 +42,8 @@ reaches that account. A new number goes on to the usual sign-up: handle, 18+ and
 2. **The bot's webhook:** `POST /webhooks/telegram`.
    - **Checks first:** the request must carry the secret header set with `setWebhook`, compared in constant time; else
      401 with nothing done. Updates are idempotent on `update_id`.
-   - **`/start <nonce>` from a user:** the bot replies with one "Share my phone number" contact button.
+   - **`/start <nonce>` from a user:** the bot asks the player to pick the sheet's code from 3 choices (question (a)).
+     After a right pick it shows one "Share my phone number" contact button.
    - **A contact message:**
      - It counts only if `contact.user_id` equals `from.id`. Someone could share another person's contact, so any other
        contact is refused with a reply: no one is signed in, and the status turns `REJECTED`.
@@ -75,10 +77,19 @@ reaches that account. A new number goes on to the usual sign-up: handle, 18+ and
      Telegram" line is the app's.
 5. **Two security questions the plan must answer, with security-privacy's review:**
    - **(a) A forwarded link.** Someone starts a sign-in, sends the Telegram link to a victim ("tap to win"), the victim
-     shares their contact, and the starter collects a session on the victim's account. The plan picks a defence and
-     tests it. For example: number matching, where the app shows a short code and the bot asks the player to tap the
-     same one among three. Or a bot message that names the request's time and asks "Did you just tap Continue with
-     Telegram in DROP?".
+     shares their contact, and the starter collects a session on the victim's account. **drop-frontend's view (5 Dec
+     2026): number matching, not a confirm question.** "Did you just tap…?" stops nobody who was talked into tapping
+     the link.
+     - Start also returns a short code: 2 digits, shown large on the sheet.
+     - The bot asks the player to pick it from 3 choices before it asks for the contact.
+     - A wrong pick ends the nonce: status `REJECTED`, with a reason such as `CODE_MISMATCH`. The sheet offers to start
+       again.
+     - Someone who opened a forwarded link can't see the starter's screen.
+
+     The plan designs it this way unless security review finds a gap, and tests it. One gap to weigh: a victim who
+     guesses blindly picks right one time in three, and a phisher can send many links. The plan says whether 3 choices
+     are enough, or whether more choices or a cap on fresh starts are needed. The copy for the sheet and the bot
+     goes to the owner through drop-frontend.
    - **(b) A number that changed hands.** A Telegram account keeps the number it was made with, even after Ethio
      Telecom gives that number to someone new. Its old owner could then sign in to the new owner's DROP account,
      balance included, which an SMS code (proof the SIM is in hand now) prevents. The plan weighs:
@@ -87,6 +98,8 @@ reaches that account. A new number goes on to the usual sign-up: handle, 18+ and
        alone (by `telegram_user_id`); a brand-new number can sign up by Telegram alone;
      - another design it finds.
 
+     **drop-frontend's view (5 Dec 2026): (2) is fine.** The sheet reuses its code step for that one SMS code, and the
+     plan designs how the status tells the app a code is needed.
      **This is a protection question:** if the plan picks anything weaker than (2) for an existing account, the task
      session stops at the plan gate and asks the owner, with the risk in plain words.
 6. **Flag and settings:**

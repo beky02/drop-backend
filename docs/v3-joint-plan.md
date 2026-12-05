@@ -133,7 +133,28 @@ drop-frontend's map is in `../drop-frontend/docs/tasks/F77/v3-map.md`. It keeps 
   `maxSpendSantim`. No money moves.
 - **After the owner's calls:** Q1, Q4, Q5 and Q8. Q7 only if the owner says yes.
 
-## Proposed order (for step 3)
+## Agreed order (step 3, 5 Dec 2026)
+
+**Backend:**
+1. B28b (the request-size limit, a security fix before outside demos), with B33 alongside (the small additions).
+2. B34, polls.
+3. B35, Telegram sign-in (the owner creates the bot).
+4. B32, the close and cancel on the socket.
+
+Each task starts on the owner's go.
+
+**drop-frontend:**
+- Lane A: F77 → F78 → F80 on today's contract, then the kits row and launch mode after B33, then F81 (the vote) after
+  B34.
+- Lane B: F79 (the phone sheet) → F76, then F82 (Telegram) after B35.
+
+**drop-frontend's view on B35:**
+- (a) number matching: 2 digits on the sheet, pick from 3 in the bot.
+- (b) one SMS code the first time Telegram links to an existing account.
+
+Both are in the B35 spec.
+
+## Proposed order (for step 3, superseded by the agreed order above)
 
 - **A: on today's contract.** The sign-in sheet over phone code; the signed-in Home (Next up, Get started, Your
   drops, Starting soon, Recent winners); the guest Home's lists and winners; a hero built in the app from those
