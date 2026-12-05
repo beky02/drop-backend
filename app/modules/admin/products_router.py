@@ -10,7 +10,8 @@ every `/v1/admin/*` route (ADR-017; a public process answers 404 before routing)
 
 Create: one transaction, key lock (`lock_key_nowait`: a same-key request while one runs answers 503 at once) →
 replay → the image hosts (`PRODUCT_IMAGE_HOSTS`) → insert → store → audit row **last** (`product.created`:
-ids, enums, santim and counts; no text, not even the name: the log is permanent). No drop row, no clock
+ids, enums (B33: the kind too), santim and counts (B33: the kit's items too); no text, not even the name or an
+item's: the log is permanent). No drop row, no clock
 deadline, no money. Products are never changed or removed here (plan D1).
 """
 
@@ -43,6 +44,7 @@ def _created_audit(product: CatalogueProduct) -> dict[str, Any]:
     """Enums, santim and counts only: no free text (`audit.write` refuses what its redaction would change)."""
     return {
         "category": product.category,
+        "kind": product.kind,  # B33
         "condition": product.condition,
         "costSantim": int(product.cost_santim),
         "referencePriceSantim": None
@@ -50,6 +52,7 @@ def _created_audit(product: CatalogueProduct) -> dict[str, Any]:
         else int(product.reference_price_santim),
         "stock": product.stock,
         "imageCount": len(product.images),
+        "itemCount": len(product.items),  # B33: a kit's items, counted (never their names)
     }
 
 

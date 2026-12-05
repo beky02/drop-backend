@@ -332,6 +332,18 @@ async def test_query_string_is_part_of_the_key() -> None:
     assert route.calls == 3 and len(cache) == 3
 
 
+async def test_kind_is_part_of_the_key() -> None:
+    """B33 criterion 2g: a kit page, a product page and an every-drop page are three answers, never one."""
+    route, clock = Route(), Clock()
+    cache = _cache(route, clock)
+    every = await _get(cache, "/v1/drops", query=b"status=upcoming")
+    kits = await _get(cache, "/v1/drops", query=b"status=upcoming&kind=kit")
+    products = await _get(cache, "/v1/drops", query=b"kind=product&status=upcoming")
+    assert (every.json(), kits.json(), products.json()) == ({"n": 1}, {"n": 2}, {"n": 3})
+    assert (await _get(cache, "/v1/drops", query=b"kind=kit&status=upcoming")).json() == {"n": 2}
+    assert route.calls == 3 and len(cache) == 3
+
+
 async def test_headers_are_copied_before_they_are_sent_on() -> None:
     """CORS (outside the cache) adds its headers to the start message's own list: the first answer's origin
     must never reach a replay."""
@@ -724,7 +736,9 @@ async def test_null_personal_fields_are_kept() -> None:
     [
         ("/v1/drops", b"status=live", True),
         ("/v1/drops", b"status=live&cursor=abc", True),
+        ("/v1/drops", b"status=upcoming&kind=kit&cursor=abc", True),  # B33: the list's own parameter
         ("/v1/drops", b"status=live&x=1", False),
+        ("/v1/winners", b"kind=kit", False),  # only the drop list reads `kind`
         ("/v1/drops", b"status=live&status=upcoming", True),
         ("/v1/winners", b"q=phone&cursor=abc", True),
         ("/v1/winners", b"status=live", False),

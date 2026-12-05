@@ -49,16 +49,21 @@ async def insert_product(
     category: str = "PHONE",
     image_small: str | None = None,
     image_medium: str | None = None,
+    kind: str | None = None,
+    items: list[dict[str, Any]] | None = None,
 ) -> uuid.UUID:
-    """B19a: `category`, `image_small` and `image_medium` (0015); the sizes are left out unless given."""
+    """B19a: `category`, `image_small` and `image_medium` (0015); the sizes are left out unless given. B33
+    (0025): `kind` and `items` only when given (else the columns' defaults: a PRODUCT with `[]`)."""
     pid = uuid7()
+    kit_cols, kit_values = ("", "") if kind is None else (", kind, items", ", :kind, CAST(:items AS jsonb)")
     await conn.execute(
         text(
             "INSERT INTO products (id, name, specs, condition, cost_santim, reference_price_santim, "
             "reference_evidence, retailer_reference, stock, images, warranty, delivery_terms, "
-            "reference_source, category, image_small, image_medium) VALUES (:id, :n, CAST(:specs AS jsonb), "
-            ":cond, :c, :ref, CAST('{}' AS jsonb), 'Addis retailer', 1, :images, '12 months', "
-            "'Free delivery in Addis Ababa', 'Avg of 3 Addis retailers, 12 Nov', :cat, :small, :medium)"
+            f"reference_source, category, image_small, image_medium{kit_cols}) VALUES (:id, :n, "
+            "CAST(:specs AS jsonb), :cond, :c, :ref, CAST('{}' AS jsonb), 'Addis retailer', 1, :images, "
+            "'12 months', 'Free delivery in Addis Ababa', 'Avg of 3 Addis retailers, 12 Nov', :cat, :small, "
+            f":medium{kit_values})"
         ),
         {
             "id": pid,
@@ -71,6 +76,8 @@ async def insert_product(
             "cat": category,
             "small": image_small,
             "medium": image_medium,
+            "kind": kind,
+            "items": json.dumps(items or []),
         },
     )
     return pid

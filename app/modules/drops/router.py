@@ -36,10 +36,12 @@ async def list_drops(
     request: Request,
     user: OptionalUserDep,
     status: Annotated[Literal["live", "upcoming", "results"], Query()],
+    kind: Annotated[service.KindFilter | None, Query()] = None,
     cursor: Annotated[str | None, Query(max_length=service.CURSOR_MAX_LEN)] = None,
 ) -> JSONResponse:
+    """B33: `kind` (`product` | `kit`) narrows the page; its cursor carries it (`service.decode_cursor`)."""
     async with snapshot(engine_of(request)) as conn:
-        views, next_cursor = await service.list_public(conn, status, cursor)
+        views, next_cursor = await service.list_public(conn, status, cursor, kind)
         ids = [v.id for v in views]
         registered = await counts(conn, ids)
         mine = None if user is None else await registered_among(conn, user.user_id, ids)

@@ -57,8 +57,9 @@ _REGISTRATION: Final = text(
 _MY_BIDS: Final = text("SELECT id FROM bids WHERE drop_id = :d AND user_id = :u")
 
 # B23a: `GET /winners`. Drops won (O23: forfeited ones too; B23c: the drop's status for 022's
-# `deliveryStatus`), with their product, the award (never `public_photo_url`), its bid (the handle hashed with
-# it) and the winner's registration (the result's figures, B19b); newest `closed_at`
+# `deliveryStatus`), with their product (B33: its kind), the award (never `public_photo_url`), its bid (the
+# handle hashed with it) and the winner's registration (the result's figures, B19b; B33: its entry fee, the
+# drop's: 0003's `registrations_write_guard`); newest `closed_at`
 # first, ties by id. The inner join leaves out a broken award without a registration (the invariants report
 # it). `q` reads only the product's name and the drop's code, never a `users` column (O23: no search by
 # phone). Four fixed statements (with or without the cursor, with or without `q`), as `drops/repo.py`'s
@@ -70,7 +71,7 @@ _MY_BIDS: Final = text("SELECT id FROM bids WHERE drop_id = :d AND user_id = :u"
 _STATEMENT_TIMEOUT: Final = text("SELECT set_config('statement_timeout', :ms, true)")
 _WINNERS_HEAD: Final = (
     "SELECT d.id, d.code, d.status, d.closed_at, p.name, p.images[1] AS image, p.image_small, "
-    "p.image_medium, p.reference_price_santim, p.category, a.winner_user_id, b.handle, r.bids_used, "
+    "p.image_medium, p.reference_price_santim, p.category, p.kind, a.winner_user_id, b.handle, r.bids_used, "
     "r.entry_fee_santim, r.spent_santim FROM drops d JOIN products p ON p.id = d.product_id "
     "JOIN awards a ON a.drop_id = d.id "
     "JOIN bids b ON b.id = a.winning_bid_id AND b.drop_id = a.drop_id AND b.user_id = a.winner_user_id "

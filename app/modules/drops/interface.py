@@ -4,8 +4,14 @@ from __future__ import annotations
 
 from app.modules.drops.products import (
     IMAGE_URL_PATTERN,
+    ITEM_QTY_MAX,
+    KIT_MAX_ITEMS,
+    KIT_MIN_ITEMS,
     MAX_URL,
     CatalogueProduct,
+    KitItem,
+    ProductCategory,
+    ProductKind,
     ProductSpec,
     create_product,
     list_products,
@@ -59,6 +65,9 @@ from app.modules.drops.service import (
 
 __all__ = [
     "IMAGE_URL_PATTERN",
+    "ITEM_QTY_MAX",
+    "KIT_MAX_ITEMS",
+    "KIT_MIN_ITEMS",
     "MAX_URL",
     "WINNER_STATUSES",
     "AwardedDrop",
@@ -72,8 +81,11 @@ __all__ = [
     "DropView",
     "DueDrop",
     "JoinWindow",
+    "KitItem",
     "LiveDrop",
     "NoticeDrop",
+    "ProductCategory",
+    "ProductKind",
     "ProductSpec",
     "RunningDrop",
     "admin_view",

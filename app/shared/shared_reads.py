@@ -84,7 +84,10 @@ class SharedRead:
 # Plan D3. Order matters only where two patterns could match one path: by-code before a result
 # (`/v1/drops/by-code/result` is the by-code route, a 404).
 SHARED_READS: Final = (
-    SharedRead("`GET /drops`", re.compile(r"/v1/drops"), 5, frozenset({"status", "cursor"}), drop_state=True),
+    # B33: `kind` is the list's own parameter, so a kit page and an every-drop page are two keys
+    SharedRead(
+        "`GET /drops`", re.compile(r"/v1/drops"), 5, frozenset({"status", "kind", "cursor"}), drop_state=True
+    ),
     SharedRead("`GET /drops/by-code/{code}`", re.compile(r"/v1/drops/by-code/[^/]+"), 5, drop_state=True),
     SharedRead("`GET /drops/{dropId}/result`", re.compile(r"/v1/drops/[^/]+/result"), 30),
     SharedRead("`GET /drops/{dropId}`", re.compile(r"/v1/drops/[^/]+"), 5, drop_state=True),

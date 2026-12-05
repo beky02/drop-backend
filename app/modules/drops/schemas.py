@@ -1,6 +1,6 @@
 """Contract schemas `DropSummary`, `DropDetail`, `Product`, `Phase` and the share body (openapi 0.3.0; B19a's
 code and catalogue fields, 0.13.7; B20a's `joinOpen`; B26b's `Phase.kind`, 0.13.28: always sent, null only for
-a drop of 6–8 phases).
+a drop of 6–8 phases; B33's product `kind` and `items` and the summary's `maxSpendSantim`, 0.13.41).
 
 `to_json` drops the members the contract makes optional and non-nullable when there is no value:
 `isRegistered` (only with a valid token), `product.deliveryTerms`, and (B19a) `product.imageSmall` /
@@ -15,8 +15,14 @@ from datetime import datetime
 from typing import Any
 
 from app.core.schedule import PhaseKind, kind_at
+from app.modules.drops.products import ProductKind
 from app.modules.drops.service import DropView
 from app.shared.schemas import ApiModel, UtcMs
+
+
+class KitItemOut(ApiModel):
+    qty: int
+    name: str
 
 
 class PhaseOut(ApiModel):
@@ -31,6 +37,8 @@ class ProductSummaryOut(ApiModel):
     image_small: str | None
     image_medium: str | None
     category: str
+    kind: ProductKind  # B33 (0.13.41)
+    items: list[KitItemOut]
     reference_price_santim: int | None
 
 
@@ -57,6 +65,7 @@ class DropSummaryOut(ApiModel):
     product: ProductSummaryOut
     entry_fee_santim: int
     registered_count: int
+    max_spend_santim: int  # B33 (0.13.41): on every summary; `core.fees.max_spend`, the cap the bids enforce
     bid_count: int
     winner_handle: str | None
     is_registered: bool | None = None
@@ -67,7 +76,6 @@ class DropDetailOut(DropSummaryOut):
     ladder_santim: list[int]
     phases: list[PhaseOut]
     max_duration_s: None  # deprecated, always null (B26c, contract 0.13.36: no hard stop since B26a)
-    max_spend_santim: int
     registration_closes_at: UtcMs
 
 
@@ -89,6 +97,11 @@ def _image(view: DropView) -> str:
     return view.product.images[0]
 
 
+def _items(view: DropView) -> list[KitItemOut]:
+    """B33: a kit's items in order (none for a product)."""
+    return [KitItemOut(qty=i.qty, name=i.name) for i in view.product.items]
+
+
 def _summary_fields(
     view: DropView,
     registered_count: int,
@@ -108,6 +121,7 @@ def _summary_fields(
         "deadline_at": view.deadline_at,
         "entry_fee_santim": view.entry_fee_santim,
         "registered_count": registered_count,
+        "max_spend_santim": view.max_spend_santim,
         "bid_count": view.last_seq,
         "winner_handle": None if winner is None else winner_handles.get(winner),
         "is_registered": is_registered,
@@ -131,6 +145,8 @@ def summary_out(
             image_small=view.product.image_small,
             image_medium=view.product.image_medium,
             category=view.product.category,
+            kind=view.product.kind,
+            items=_items(view),
             reference_price_santim=view.product.reference_price_santim,
         ),
     )
@@ -153,6 +169,8 @@ def detail_out(
         image_small=p.image_small,
         image_medium=p.image_medium,
         category=p.category,
+        kind=p.kind,
+        items=_items(view),
         images=list(p.images),
         specs=dict(p.specs),
         condition=p.condition,
@@ -171,7 +189,6 @@ def detail_out(
             for i, ph in enumerate(view.phases)
         ],
         max_duration_s=None,
-        max_spend_santim=view.max_spend_santim,
         registration_closes_at=view.start_at,
     )
 

@@ -1,5 +1,6 @@
 """B29 criterion 2 and D2: `AdminProductCreate` accepts and refuses as the contract says, the image-host
-allowlist (`PRODUCT_IMAGE_HOSTS`) and its settings. Pure: no database."""
+allowlist (`PRODUCT_IMAGE_HOSTS`) and its settings. B33 (criterion 2c): kits, their items and the new
+categories. Pure: no database."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from pydantic import ValidationError
 
 from app.modules.admin.schemas import AdminProductCreateIn
 from app.modules.drops.interface import IMAGE_URL_PATTERN, MAX_URL
-from app.modules.drops.products import ProductSpec, check_image_hosts
+from app.modules.drops.products import CATEGORIES, KitItem, ProductSpec, check_image_hosts
 from app.shared.config import Settings
 from app.shared.errors import ProblemError
 
@@ -47,6 +48,103 @@ def test_the_minimal_body_and_its_defaults() -> None:
     spec = _parse().spec()
     assert spec.specs == {} and spec.stock == 1 and spec.images == (IMG,)
     assert spec.reference_price_santim is None and spec.delivery_terms is None and spec.image_small is None
+    assert (spec.kind, spec.items) == ("PRODUCT", ())  # B33: a product unless it says KIT
+
+
+# ------------------------------------------------------------------ B33: kits
+GAME_ZONE = [
+    {"qty": 2, "name": "55-inch TV"},
+    {"qty": 2, "name": "PS5 console"},
+    {"qty": 4, "name": "Controller"},
+]
+
+
+def test_a_kit_and_its_items_in_order() -> None:
+    spec = _parse(kind="KIT", category="GAMING", items=GAME_ZONE).spec()
+    assert spec.kind == "KIT" and spec.category == "GAMING"
+    assert spec.items == (KitItem(2, "55-inch TV"), KitItem(2, "PS5 console"), KitItem(4, "Controller"))
+
+
+def test_kit_bounds_that_pass() -> None:
+    two = [{"qty": 1, "name": "Chair"}, {"qty": 99, "name": "Chair"}]  # names may repeat; qty 1 and 99
+    assert len(_parse(kind="KIT", items=two).spec().items) == 2
+    twelve = [{"qty": 1, "name": f"Item {chr(65 + i)}"} for i in range(12)]
+    assert len(_parse(kind="KIT", items=twelve).spec().items) == 12
+    assert _parse(kind="KIT", items=[{"qty": 1, "name": "x" * 120}, GAME_ZONE[0]]).spec().items[0].name
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"kind": "KIT"},  # no items
+        {"kind": "KIT", "items": GAME_ZONE[:1]},  # one item
+        {"kind": "KIT", "items": [{"qty": 1, "name": f"Item {chr(65 + i)}"} for i in range(13)]},
+        {"items": GAME_ZONE},  # a PRODUCT (the default) with items
+        {"kind": "PRODUCT", "items": GAME_ZONE[:2]},
+        {"kind": "kit", "items": GAME_ZONE},  # the enum is upper case
+        {"kind": "BUNDLE", "items": GAME_ZONE},
+        {"kind": None, "items": GAME_ZONE},
+        {"kind": "KIT", "items": None},
+        {"kind": "KIT", "items": [{"qty": 0, "name": "TV"}, GAME_ZONE[1]]},
+        {"kind": "KIT", "items": [{"qty": 100, "name": "TV"}, GAME_ZONE[1]]},
+        {"kind": "KIT", "items": [{"qty": 1.5, "name": "TV"}, GAME_ZONE[1]]},
+        {"kind": "KIT", "items": [{"qty": "2", "name": "TV"}, GAME_ZONE[1]]},
+        {"kind": "KIT", "items": [{"qty": True, "name": "TV"}, GAME_ZONE[1]]},
+        {"kind": "KIT", "items": [{"name": "TV"}, GAME_ZONE[1]]},
+        {"kind": "KIT", "items": [{"qty": 1}, GAME_ZONE[1]]},
+        {"kind": "KIT", "items": [{"qty": 1, "name": "TV", "price": 5}, GAME_ZONE[1]]},  # exact keys
+        {"kind": "KIT", "items": [{"qty": 1, "name": ""}, GAME_ZONE[1]]},
+        {"kind": "KIT", "items": [{"qty": 1, "name": "x" * 121}, GAME_ZONE[1]]},
+        {"kind": "KIT", "items": [{"qty": 1, "name": " TV"}, GAME_ZONE[1]]},  # blanks at an end
+        {"kind": "KIT", "items": [{"qty": 1, "name": "TV\nRemote"}, GAME_ZONE[1]]},  # one line
+        {"kind": "KIT", "items": [{"qty": 1, "name": "TV\u2028Remote"}, GAME_ZONE[1]]},
+        {"kind": "KIT", "items": [{"qty": 1, "name": "Call 0911234567"}, GAME_ZONE[1]]},  # personal data
+        {"kind": "KIT", "items": [{"qty": 1, "name": "see https://x.example"}, GAME_ZONE[1]]},  # a link
+        {"kind": "KIT", "items": [{"qty": 1, "name": "TV\u0007"}, GAME_ZONE[1]]},  # a control character
+        {"kind": "KIT", "items": [GAME_ZONE[0], "PS5"]},
+        {"kind": "KIT", "items": {"qty": 1, "name": "TV"}},
+    ],
+)
+def test_kit_rules(overrides: dict[str, Any]) -> None:
+    """Criterion 2c: a KIT needs 2–12 items, a PRODUCT none; each item exactly {qty 1–99, a product name}."""
+    _refused(**overrides)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "loc"),
+    [
+        ({"kind": "KIT", "items": GAME_ZONE[:1]}, ["items"]),
+        ({"items": GAME_ZONE}, ["items"]),
+        ({"kind": "KIT", "items": [{"qty": 0, "name": "TV"}, GAME_ZONE[1]]}, ["items", 0, "qty"]),
+        (
+            {"kind": "KIT", "items": [GAME_ZONE[0], {"qty": 1, "name": "Call 0911234567"}]},
+            ["items", 1, "name"],
+        ),
+    ],
+)
+def test_kit_errors_name_the_field(overrides: dict[str, Any], loc: list[str | int]) -> None:
+    with pytest.raises(ValidationError) as err:
+        _parse(**overrides)
+    assert [list(e["loc"]) for e in err.value.errors()] == [loc]
+
+
+@pytest.mark.parametrize("category", CATEGORIES)
+def test_every_category(category: str) -> None:
+    """Criterion 2c: the five B33 categories with the old ones, for products and kits alike."""
+    assert _parse(category=category).spec().category == category
+    assert _parse(category=category, kind="KIT", items=GAME_ZONE).spec().category == category
+
+
+def test_categories_are_the_contracts_and_0025s() -> None:
+    assert list(CATEGORIES) == SCHEMAS["ProductCategory"]["enum"]
+    m0025 = importlib.import_module("migrations.versions.0025_product_kinds")
+    assert m0025.CATEGORIES == CATEGORIES
+    assert (m0025.KIT_MIN_ITEMS, m0025.KIT_MAX_ITEMS, m0025.ITEM_QTY_MAX, m0025.NAME_MAX) == (2, 12, 99, 120)
+    assert m0025.KINDS == tuple(SCHEMAS["ProductKind"]["enum"]) == ("PRODUCT", "KIT")
+    item = SCHEMAS["KitItem"]["properties"]
+    assert (item["qty"]["minimum"], item["qty"]["maximum"]) == (1, 99)
+    assert (item["name"]["minLength"], item["name"]["maxLength"]) == (1, 120)
+    assert SCHEMAS["AdminProductCreate"]["properties"]["items"]["maxItems"] == 12
 
 
 def test_multi_line_texts_keep_their_lines() -> None:
@@ -180,7 +278,8 @@ def test_the_schema_bounds_are_the_contracts() -> None:
     ref = props["referencePriceSantim"]
     assert (ref["minimum"], ref["maximum"]) == (0, 1_000_000_000)
     assert props["condition"]["enum"] == ["NEW", "USED", "REFURBISHED"]
-    assert SCHEMAS["ProductCategory"]["enum"] == ["PHONE", "TV", "APPLIANCE", "AIRTIME", "OTHER"]
+    assert SCHEMAS["ProductCategory"]["enum"][:5] == ["PHONE", "TV", "APPLIANCE", "AIRTIME", "OTHER"]
+    assert (props["kind"]["default"], props["items"]["default"]) == ("PRODUCT", [])  # B33
 
 
 # ------------------------------------------------------------------ D2: image hosts

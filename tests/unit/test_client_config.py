@@ -106,6 +106,27 @@ def test_body_from_settings() -> None:
     assert body["phone"] == {"countryCode": "+251", "nationalLength": 9, "leadingDigits": ["9", "7"]}
 
 
+def test_display_defaults() -> None:
+    """B33 criterion 3: launch mode off, the threshold 50 (V3-1), with nothing set."""
+    assert config_body(_settings(), topup=False, paid_bidding=False)["display"] == {
+        "launchMode": False,
+        "minPlayersToShow": 50,
+    }
+
+
+def test_display_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B33 criterion 3: `LAUNCH_MODE` and `MIN_PLAYERS_TO_SHOW` from the environment, as a deployment sets
+    them (0 shows every count)."""
+    monkeypatch.setenv("LAUNCH_MODE", "true")
+    monkeypatch.setenv("MIN_PLAYERS_TO_SHOW", "0")
+    body = config_body(_settings(), topup=False, paid_bidding=False)
+    assert body["display"] == {"launchMode": True, "minPlayersToShow": 0}
+    assert config_body(_settings(min_players_to_show=200), topup=False, paid_bidding=False)["display"] == {
+        "launchMode": True,
+        "minPlayersToShow": 200,
+    }
+
+
 def test_telebirr_login_and_demo_money_follow_the_deployment() -> None:
     real = Settings.model_construct(telebirr_mode="real", drop_env="production")
     body = config_body(real, topup=False, paid_bidding=True)
@@ -228,6 +249,9 @@ def test_if_none_match(header: str | None, expected: bool) -> None:
         ({"media_host": "https://media.drop.et"}, "MEDIA_HOST must be a lower-case host"),  # B23c
         ({"otp_resend_after_s": 300}, "OTP_RESEND_AFTER_S must be shorter"),
         ({"min_app_build": -1}, "min_app_build"),
+        ({"min_players_to_show": -1}, "min_players_to_show"),  # B33
+        ({"min_players_to_show": 1_000_001}, "min_players_to_show"),
+        ({"launch_mode": "sometimes"}, "launch_mode"),
     ],
 )
 def test_settings_refuse_bad_values(overrides: dict[str, Any], match: str) -> None:
