@@ -4,6 +4,9 @@
 PM agreed (their F81, the vote section, starts after B34b). The owner's word, in /pm's session (5 Dec 2026): "Yes,
 start B34", covering both halves. The whole task, its why and its acceptance criteria are in `docs/tasks/B34/spec.md`;
 this file says which part is here.
+Done: merged into main `63d452f` (5 Dec 2026): the poll tables, admin create/open/close and the shared
+`GET /polls/current`. Contract 0.13.43, migration 0026. `make gate`, `make perf AB=main` (every perf test) and the
+full `make verify` owed (BACKLOG §3). B34b next.
 **Depends on:** B31 (merged `589980a`: shared, token-less public reads and the `Cache-Control` rule).
 **Blocks:** B34b (the vote and `Me.openPollChoice`).
 

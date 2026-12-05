@@ -656,6 +656,18 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   neighbours by file 461 passed. Merged `a8c4471`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR
   open. Left: security-privacy m2 (§4 B12b); m4 decided by the owner (128 KiB admin cap, `45f6fee`, security re-read
   fine)
+- [ ] **B34a** — reviews on `3adda31`, read-only and unloaded: contract-keeper 0 BLOCKER, 1 MAJOR, 4 MINOR, 8 NIT;
+  security-privacy 0, 1 MAJOR, 3 MINOR, 3 NIT; concurrency-clock 0, 0, 6 MINOR, 6 NIT; ledger-money not on the panel
+  (no money moves). Fixes `9c4800b`, each re-read by its reviewer on `9c4800b`: every finding closed; the re-reads
+  added security NIT 1, a contract-keeper MINOR and NITs, concurrency NITs. Not re-read: `9478c44` (security NIT 1:
+  the read's cap now follows the cache's normalised query, so `?&` counts as the no-query read; tested) and
+  `b5407b2` (contract-keeper's MINOR: the label rule says spacing and look-alike forms too, in the contract and the
+  CHANGELOG, pinned in `test_b34a_contract.py`; "two" caps named; `timedelta(hours=2160)` in the boundary tests; a
+  bind parameter; B34b's statement limit). Runs: `make check` on `3adda31` 5,334 passed, 1 skipped; on `9c4800b`
+  5,337 passed, 1 skipped; on `b5407b2` 5,337 passed, 1 skipped, and the task's slow files re-run on it; slow and
+  neighbours by file 322 passed, meta 82, ingress rig 49; contract drift OK; `make golden` no diff. Merged
+  `63d452f`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open. Left: concurrency MINOR 2's
+  fair locks, security NIT 2, contract NIT 13's rest (§4 No task yet)
 ## 2. Waiting on someone outside this repo
 
 - [ ] The owner's admin UI design (3 Dec 2026, to drop-frontend: "do not worry about the admin for now, i will
@@ -1145,6 +1157,19 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   (was 64 KiB): send product bodies as UTF-8 JSON and any product within `AdminProductCreate`'s limits fits.
   **Types and marks:** unchanged (B21h 1, B23f 1). **Deploy:** none on their side. /pm tells their PM at the merge —
   CHANGELOG 0.13.42, B28b report §1 — before V14's plan
+- [ ] drop-frontend syncs contract 0.13.43 (B34a, merged `63d452f`, after B28b's 0.13.42; additive; no contract-request
+  file: the shapes went to their PM at B34a's plan gate). **Not types-only** (contract-keeper MAJOR 1):
+  `GET /polls/current` is a new user-facing operation (tag `polls`), so their mocks' typecheck fails until an area
+  lists it: an alias (e.g. `currentPoll`) with errors `{503: [INTERNAL]}`, a handler (200 `{poll: null}`, and 200
+  with a poll), the scenarios `currentPoll:INTERNAL` and `currentPoll:NETWORK` (a read: no LOST); in
+  `contract.test.ts` user-facing operations 41 → 42, coded scenarios 230 → 231. **Mini-app:** no screen until
+  B34b's 0.13.44 (F81). The read can be wired now: no token, read with the Home's lists (no socket event), nothing
+  drawn on `poll: null`; a shared copy may show a poll up to 30 s after its end or a close. **Admin (V14):**
+  `POST /admin/polls`, `…/{pollId}/open`, `…/{pollId}/close`, `GET /admin/polls` (ADMIN, OPS); `AdminPollCreate`,
+  `AdminPoll`; labels must differ ignoring case, spacing and look-alike forms. **Types and marks:** types gain the
+  four admin paths, `Poll`, `PollOption`, `AdminPollCreate`, `AdminPoll`, the `PollId` parameter; marks unchanged.
+  **Deploy:** the read answers on staging only after the owner's redeploy with 0026. /pm tells their PM at the
+  merge — CHANGELOG 0.13.43, B34a report §1, §4 — before their sync (the owner's yes so far covers 0.13.39–0.13.42)
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -1911,6 +1936,33 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   new-category product exists. `LAUNCH_MODE` stays false until the owner wants counts hidden (Render env var,
   restart). Check: Postman's "1b. Add a business kit", then `GET /drops?kind=kit` — B33 report §3, §6 — at the next
   redeploy, before drop-frontend tests kits on staging
+- [ ] **B34a** (merged `63d452f`): `make gate` owed at the owner's word (27 Nov 2026). DRY=1 on the branch: every perf
+  test (19: B13d, 0026 references `users`, which is in `BID_TABLES`; and `api.py` is the HTTP stack) and a wide slow
+  selection (the API suites through `tests/_api.py`). Ran instead: §1's B34a row. Command: `make gate
+  DIFF=63d452f^1..63d452f`, AC power, `make dev` stopped, alone. B34a's tests also run in the owed full `make verify`
+  (B18's row, the owner's word) — B34a report §3, §6 — before the demo
+- [ ] **B34a** (merged `63d452f`): `make perf AB=main` **required, owed**, every perf test. Perf paths:
+  `app/entrypoints/api.py` (one more `MODULE_ROUTERS` entry, `polls_router`); `app/shared/shared_reads.py` (the
+  shared-read cache middleware every request passes: a sixth row, `/v1/polls` in `_PREFIXES`; not in
+  `tools/selection.py`'s `HTTP_STACK`, §4); 0026 references `users` (in `BID_TABLES`; concurrency-clock found the
+  bid path untouched). Quote the bid's HTTP p95 (`test_bid_http_p95_reported`). **Reusing the A/B:** any
+  every-perf-test A/B on main after `63d452f` covers it (the quiet slot's `make perf AB=788b43c`, or B12e's run); a
+  neutral result closes this row, otherwise `make perf AB=63d452f^1`. AC power, `make dev` stopped, alone, after the
+  gate — B34a report §3, §6 — before the demo
+- [ ] **B34a at its staging deploy** (0.13.43, migration 0026): after B33's 0025 (row above), migrate 0026 first,
+  between drops, then the code (on 0025 the poll read and the admin poll routes fail with 42P01, a 500). 0026 only
+  creates tables, but its `REFERENCES users` takes a brief lock on `users` (2 s `lock_timeout`) that the join's
+  first-time entry-fee tick would queue behind, so apply it between drops (0026's docstring). The downgrade refuses
+  (23001) while a poll exists. Re-import the admin Postman collection (four poll requests). Check:
+  `GET /v1/polls/current` with no token answers 200 `{"poll": null}` with `Cache-Control: public, max-age=0,
+  s-maxage=30`; create and open a poll in Postman, read again (up to 30 s for the shared copy), close it — B34a
+  report §6 — at the next redeploy, before drop-frontend wires the read on staging (F81)
+- [ ] **A dev database migrated on `task/B34a` before `9c4800b`** (only if `make dev` ran on the branch then): it holds
+  0026's first version (the vote guard read the clock before its lock; `drop_readonly` read three `poll_votes`
+  columns), and main's 0026 won't re-run there because the revision is the same. Check: `SELECT
+  has_any_column_privilege('drop_readonly', 'poll_votes', 'SELECT')` must be false. If true: clear `polls` as the
+  superuser, downgrade to 0025, upgrade to head. Staging and main never had it — B34a report §6 — before B34b or
+  drop-frontend smoke-test polls on that database
 - [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
   checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
   Render's database user (if the pre-deploy stops, stop and ask); the admin API at `drop-staging-admin`'s URL (B28a
@@ -2063,6 +2115,11 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 ### tools/selection.py (no task yet: the next task that changes it)
 
+- [ ] `HTTP_STACK` leaves out `app/shared/shared_reads.py`, the shared-read cache middleware every request passes,
+  while CLAUDE.md calls "`app/entrypoints/api.py` and its middlewares" a perf path: a change to `shared_reads.py`
+  alone selects no perf test. Add it to `HTTP_STACK` (and check `api.py`'s other middlewares against the list), or
+  narrow CLAUDE.md to the listed files: the owner picks (CLAUDE.md is theirs) — B34a plan §8 conflict 1, report §6
+  — the next task that changes `tools/selection.py`, or before a task changes `shared_reads.py` without `api.py`
 - [ ] A finer fallback rule for `pyproject.toml` (a `[tool.*]` table that isn't pytest's runs no slow test), if
   shared ground stays common: five of the last nine merges touched `tests/conftest.py` or `pyproject.toml`, and so
   would run every slow test — B13b report Follow-ups 5; the owner left it out of B13d (D3) and B13e (26 Nov 2026) —
@@ -2459,10 +2516,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   not breaking; today only the `detail` text of the 422 `guardrail.start_too_soon` and publish's 409 names it, and
   B25e plan D7 kept it out of `GET /config` (the mini-app never creates drops) — B25e contract-keeper NIT 11, report
   §6 — the backend side of V14's first admin-create task, if the console wants it (§2's V14 row)
-- [x] A shared helper module for the settings tests: `tests/unit/test_b25e_start_lead.py` imports `_deployed` from
-  `tests/unit/test_client_config.py`, which imports its own helpers from `tests/unit/test_shared_basics.py` (test
-  modules importing each other's helpers; the existing pattern, so B25e kept it) — B25e concurrency-clock NIT 6
-  (left), report §4 — the next task that changes those test files — **B33** (`tests/_settings.py`, `f525e12`)
 - [ ] An edge cache for production's shared reads: the reference nginx (`infra/deploy/nginx/`) has no
   `proxy_cache`, so every anonymous drop read still reaches an API process (B31's in-process copy saves the
   database read, not the request). At 10k players a drop's start and close are bursts of the same few reads: a
@@ -2703,9 +2756,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] A 422's `errors[].loc` echoes a refused dict key (an unknown or over-long `specs` key), and every route
   shares it through `app/shared/errors.py`: cap or redact keys in `loc` — B29 security-privacy NIT 4 (left) —
   B12b, or the next task that changes `errors.py`
-- [x] `public_text_problem` lets a bare-domain link (`example.com`) through in names, specs and references; only
-  schemes and `www.` are refused — B29 security-privacy NIT 7 (left) — the next task that changes it — **B33** (review fixes: a narrow
-  bare-domain rule in admin product texts, plus combining-mark runs and a name needing a letter or digit)
 - [ ] B29's spec lists keys in a different order from the contract; an index on `drops.product_id` (also an option in ### B12e's kit page row,
   B33) if the catalogue grows (`GET /admin/products` counts drops per product) — B29 security-privacy NIT 9 (left) — when
   the catalogue passes a few thousand products
@@ -2791,3 +2841,21 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   for paid SMS: refuse notices (or every send) while Redis is down, or split the number by process — B16b plan
   D4, §8, report §6; moved from ### B12c at its close (an SMS adapter item, not one of B12d–B12h) — the owner's
   call once SMS is paid, before the pilot (assumed)
+- [ ] Fair locks for polls if votes ever pass ~500 a second: Postgres row share locks aren't fair, so a steady
+  stream of votes can keep an admin's close (or open's close of an ended poll) waiting past its 2 s
+  `lock_timeout` (503, retry). The fix is advisory locks: `pg_advisory_xact_lock_shared` for the vote and
+  `guard_poll_vote`, `pg_advisory_xact_lock` for the close and the open's ended-poll close. It needs a new migration
+  (the guard is 0026's). B34b already answers an ended poll's votes before any lock — B34a concurrency-clock
+  MINOR 2, report §4, §6 — if a load run or the pilot shows votes near that rate
+- [ ] The TDD has no polls section ("poll" there means the top-up polling; the PRD says nothing either). The sources
+  are `docs/tasks/B34/spec.md`, `docs/v3-joint-plan.md` Q4 and `app/modules/polls/README.md` — B34a plan §8 item 3,
+  report §6 — the owner's, with the next TDD edit, best after B34b so it covers the vote too
+- [ ] `GET /polls/current`'s two per-process caps are a constant (`POLL_READS_MAX_IN_FLIGHT = 2` in
+  `app/modules/polls/router.py`), not a setting — B34a security-privacy re-read NIT 2 (left) — if a load run or
+  production shows the read's 503s
+- [ ] The contract's long `info` lines that B34a didn't touch are still unwrapped (B34a rewrapped the ones it
+  lengthened) — B34a contract-keeper NIT 13 (partly fixed) — the next task that rewrites the info rules
+- [ ] `make board` run inside a worktree (`.claude/worktrees/<name>`) says "drop-frontend not found": `tools/board.py`
+  looks for `../drop-frontend` next to the checkout. Resolve it from the main checkout (the parent of `git rev-parse
+  --git-common-dir`) or set `DROP_FRONTEND_DIR` in the worktree sessions — seen at B34a's close — the next task that
+  changes `tools/board.py`

@@ -24,38 +24,33 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 5 Dec 2026, main `a8c4471` (contract 0.13.42, migration head 0025). B28b and B33 merged: the API caps
-request bodies itself (16 KiB, 128 KiB on admin paths) and the V3 Home's small additions are in (kits, the winner
-receipt, launch mode, each drop's max spend). Neither is on staging yet. Staging: on Render since 1 Dec (B28),
-redeployed 4 Dec with everything up to B28a. M1 built: your AfroMessage test send left (B16b). M2: V14 / F11 builds
-on B26c. M3: B23f (the photo). Before paid production: B20e (top-ups), P5, KYC.
+Updated 5 Dec 2026, main `63d452f` (contract 0.13.43, migration head 0026). B34a merged: the poll tables, admin
+create/open/close and the shared `GET /polls/current`; players see nothing until B34b adds the vote. Not on staging:
+B28b, B33 and B34a wait for your redeploy (staging has everything up to B28a, 4 Dec). M1 built: your AfroMessage
+test send left (B16b). M2: V14 / F11 builds on B26c. M3: B23f (the photo). Before paid production: B20e, P5, KYC.
 
-- **In flight:** none
-- **Next:** [B34](B34/spec.md) part a (`B34a`, proposed) — polls: the module, migration 0026, admin
-  create/open/close, the shared `GET /polls/current` (M, ~2 h + gates; perf owed if it mounts in `api.py`). Your V3
-  order, on your go.
-- **Then:** B34 part b (`B34b`) — the vote and `Me.openPollChoice` (M, ~1.5 h); [B35](B35/spec.md) — Telegram
-  sign-in (L, split at its plan gate; you create the bot); [B32](B32/spec.md) on your go; [B21j](B21j/spec.md)
-  after your D1; [B12h](B12h/spec.md) — 503s in the contract, after B21j. Each contract change takes the next free
-  patch (0.13.43 the first).
-- **Alongside, own session:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks (S–M): no migration,
-  contract or perf path, no file B34a touches; its `make gate` after B34a's.
+- **In flight:** [B34b](B34b/spec.md) — the vote and `Me.openPollChoice`; contract 0.13.44, no migration (S–M,
+  ~1.5 h + gates), started at B34a's merge (your "Yes, start B34" covers it); drop-frontend's F81 starts after it.
+- **Next:** [B35](B35/spec.md) — Telegram sign-in, on your go (L, ~5–6 h: split at its plan gate; you create the
+  bot).
+- **Then:** [B32](B32/spec.md) on your go; [B21j](B21j/spec.md) after your D1; [B12h](B12h/spec.md) after B21j.
+- **Alongside, own session:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks in the invariants
+  (S–M): no migration, contract, perf path or file B34b touches; its gate runs after B34b's.
 - **Not to pick yet:** [B23f](B23f/spec.md) — after the media answer. [B12e](B12e/spec.md) — your go for every perf
-  test (it would cover B33's owed perf too; its migration is the next free one when it starts); [B12f](B12f/spec.md)
-  after it; [B12g](B12g/spec.md) — the timeout value; [B16f](B16f/spec.md) — until B12a or V14 reads delivery state.
-- **Your asks:** (1) Staging redeploy with B28b and B33: migrate 0025 between drops, then the code; a 17 KiB body
-  gets 413 (optional). (2) `LAUNCH_MODE` stays false (counts shown) until you want counts hidden: Render env var,
-  restart. (3) Your go for B34 and for B32. (4) B21j's D1. (5) Staging: the gateway's Health Check Path `/livez`?;
-  B25e's deploy steps; the 4 Dec redeploy's checks. (6) A quiet slot for the owed gates and perf, now with B28b's and
-  B33's.
-- **Owed before launch:** §3 — demo: the owed gates (B21d…B31a, B25d–e, B26c, B27c, B12c–d, B16g, B28a, B28b, B33)
-  and perf (B20b…B31a, B25d–e, B28b, B33 every test), the timed entries (B25, B30, B28b), full verify, rule 2/11,
-  PRD; staging: the smoke checklist, the day-30 Postgres, 0017, 0020–0025; paid production: B20e, KYC; pilot: B18
-  A/B, B21a knee; launch: B12.
-- **Waiting on others:** drop-frontend: their sync of 0.13.39–0.13.42 (0.13.41 has things to build: kits, the
-  receipt, launch mode, max spend; in one commit at the start of their F83, after F78; your yes to the sync given 5 Dec 2026; their
-  next Vercel deploy after F83 waits on your staging redeploy with 0025), their 024 → `in-contract`, F75's merge. Your admin UI design → V14's plan.
-  AfroMessage's sender name → production SMS. The media host → B23f.
+  test (it would cover B33's and B34a's owed perf too); [B12f](B12f/spec.md) after it; [B12g](B12g/spec.md) — the
+  timeout value; [B16f](B16f/spec.md) — until B12a or V14 reads delivery state.
+- **Your asks:** (1) Staging redeploy with B28b, B33 and B34a: between drops migrate 0025 then 0026, then the code;
+  re-import the admin Postman collection. (2) Your yes to drop-frontend syncing 0.13.43 too. (3) Your go for B35
+  and for B32. (4) B21j's D1. (5) Staging: the gateway's Health Check Path `/livez`?; B25e's deploy steps; the 4 Dec
+  checks. (6) A quiet slot for the owed gates and perf.
+- **Owed before launch:** §3 — demo: the owed gates (B21d…B31a, B25d–e, B26c, B27c, B12c–d, B16g, B28a, B28b, B33,
+  B34a) and perf (B20b…B31a, B25d–e, B28b, B33, B34a every test), the timed entries (B25, B30, B28b), full verify,
+  rule 2/11, PRD; staging: the smoke checklist, the day-30 Postgres, 0017, 0020–0026; paid production: B20e, KYC;
+  pilot: B18 A/B, B21a knee; launch: B12.
+- **Waiting on others:** drop-frontend: their sync of 0.13.39–0.13.42 (your yes given 5 Dec; at the start of F83,
+  after F78) and of 0.13.43 (not types-only: the poll read needs an area in their mocks); their next Vercel deploy
+  after F83 waits on your staging redeploy; their 024 → `in-contract`; F75's merge. Your admin UI design → V14's
+  plan. AfroMessage's sender name → production SMS. The media host → B23f.
 
 ## Parked
 
@@ -78,6 +73,8 @@ reads these lines. A parked task is never picked. Remove its line to bring it ba
 - [B25c](B25c/spec.md) — superseded: folded into B26c (merged `26c1eed`, 3 Dec 2026) at B26c's plan gate, under the
   owner's standing approval; the owner started B26c and chose its version (0.13.36).
 - [B26](B26/spec.md) — superseded: split into B26a (merged f6b45b0), B26b (merged b85a3b8) and B26c, the owner, 28 Nov 2026.
+- [B34](B34/spec.md) — superseded: split into B34a (merged `63d452f`) and B34b at its plan gate (the lead's proposal,
+  drop-frontend's PM agreed), under the owner's "Yes, start B34", 5 Dec 2026.
 - The starter drop (no task ID yet) — deferred: no starter drop for now, the owner, 25 Nov 2026 (plan O2, P3);
   kept parked when the V3 Home design showed one, the owner, 5 Dec 2026 (`docs/v3-joint-plan.md`).
   No drop `kind`, eligibility, `starterDrop` config, Home card or airtime prize in phase 1.
