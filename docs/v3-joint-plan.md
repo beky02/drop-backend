@@ -85,6 +85,30 @@ These are in addition to the handoff's own V3-1…V3-6:
 5. **Polls in phase 1?**
 6. **Guests and live clocks:** shared lists only (no change), or a guest socket?
 
+## drop-frontend's questions, answered (5 Dec 2026)
+
+drop-frontend's map is in `../drop-frontend/docs/tasks/F77/v3-map.md`. It keeps our contract over `API.md`: santim,
+`/v1/live` with tickets and `sub`, query-param routes, no `home_changed` refetch, amounts from `GET /config`
+`defaultDrop`.
+
+| # | Question | drop-backend's answer |
+|---|---|---|
+| Q0 | One `GET /home`, or compose the Home from today's reads? | Compose. No aggregate |
+| Q1 | A lobby-only socket ticket for guests | Possible, but M–L plus a load run: the limits are keyed per user today, and per-IP limits would lock out real guests behind Ethio Telecom's carrier NAT. The owner decides. Until then a guest's live card shows LIVE and the count, with no clock. Guests' "starts in" countdowns take the clock offset from `X-Server-Time` |
+| Q2 | `registeredCount` and `entryFeeSantim` on `Winner` | Yes, additive, small |
+| Q3 | Kits | Yes: a product `kind` (product or kit) and `items` (qty, name). The lists get an optional `kind` filter, and with no filter they still return everything, so All drops keeps its kits. Admin product create gains them. Item names are one language like product names, unless the owner's language call says otherwise |
+| Q4 | Polls | New module, M–L. The owner decides whether polls are in phase 1 |
+| Q5 | Reminder bell on drops you haven't joined | M. In practice it means SMS (cost, and AfroMessage's sender name). The owner decides |
+| Q6 | Launch mode in `GET /config` | Yes: `display.launchMode` and `minPlayersToShow`. The app hides counts below the threshold |
+| Q7 | Voice login code | Hidden. Today's answer is 409 `CHANNEL_UNAVAILABLE`. A paid change; the owner decides |
+| Q8 | Telegram login | The owner first. If yes: L, with a security review. It lands on the phone account. telebirr stays apart until after the demo (ADR-018) unless the owner changes that |
+| — | "Max ETB 168" for every drop | Not true: admin sets each drop's entry fee and fee ladder. General lines read `defaultDrop`; a card can read a new `DropSummary.maxSpendSantim` (offered) |
+
+**Backend tasks from this:**
+- **Now, once drop-frontend confirms the shapes:** one small additive contract version with Q2, Q3, Q6 and
+  `maxSpendSantim`. No money moves.
+- **After the owner's calls:** Q1, Q4, Q5 and Q8. Q7 only if the owner says yes.
+
 ## Proposed order (for step 3)
 
 - **A: on today's contract.** The sign-in sheet over phone code; the signed-in Home (Next up, Get started, Your
