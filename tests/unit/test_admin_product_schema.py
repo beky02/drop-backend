@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import importlib
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 import yaml
@@ -14,7 +14,8 @@ from pydantic import ValidationError
 
 from app.modules.admin.schemas import AdminProductCreateIn
 from app.modules.drops.interface import IMAGE_URL_PATTERN, MAX_URL
-from app.modules.drops.products import CATEGORIES, KitItem, ProductSpec, check_image_hosts
+from app.modules.drops.products import CATEGORIES, KIT_MAX_ITEMS, KitItem, ProductSpec, check_image_hosts
+from app.modules.drops.service import KindFilter
 from app.shared.config import Settings
 from app.shared.errors import ProblemError
 
@@ -65,6 +66,28 @@ def test_a_kit_and_its_items_in_order() -> None:
     assert spec.items == (KitItem(2, "55-inch TV"), KitItem(2, "PS5 console"), KitItem(4, "Controller"))
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "55-inch TV",
+        "Wi-Fi 6 router",
+        "2.5L kettle",
+        "Firmware v1.2",
+        "No.1 clippers",
+        "ፕሌይስቴሽን 5",
+        "Café chair",
+        "e\u0301",
+    ],
+)
+def test_names_that_still_pass(name: str) -> None:
+    """The B33 link and blank rules keep real names (a decimal, a version, a dash, Ge'ez, one combining
+    mark)."""
+    assert (
+        _parse(name=name, kind="KIT", items=[{"qty": 1, "name": name}, GAME_ZONE[1]]).spec().items[0].name
+        == name
+    )
+
+
 def test_kit_bounds_that_pass() -> None:
     two = [{"qty": 1, "name": "Chair"}, {"qty": 99, "name": "Chair"}]  # names may repeat; qty 1 and 99
     assert len(_parse(kind="KIT", items=two).spec().items) == 2
@@ -103,6 +126,25 @@ def test_kit_bounds_that_pass() -> None:
         {"kind": "KIT", "items": [{"qty": 1, "name": "TV\u0007"}, GAME_ZONE[1]]},  # a control character
         {"kind": "KIT", "items": [GAME_ZONE[0], "PS5"]},
         {"kind": "KIT", "items": {"qty": 1, "name": "TV"}},
+        # security review MINOR 1: links public_text_problem let through (now on every list card)
+        *(
+            {"kind": "KIT", "items": [{"qty": 1, "name": name}, GAME_ZONE[1]]}
+            for name in (
+                "t.me/someone",
+                "wa.me/251911",
+                "Telegram.me/x",
+                "bit.ly/abc",
+                "evil.com/x",
+                "drop.et",
+            )
+        ),
+        {"kind": "KIT", "items": [{"qty": 1, "name": "javascript:alert(1)"}, GAME_ZONE[1]]},
+        {"kind": "KIT", "items": [{"qty": 1, "name": "[x](javascript:alert(1))"}, GAME_ZONE[1]]},
+        # security NIT 1: blank-looking or overflowing names
+        *(
+            {"kind": "KIT", "items": [{"qty": 1, "name": name}, GAME_ZONE[1]]}
+            for name in ("\u3164", "\u115f", "\uffa0", "\u2800", "\u0301\u0301", "T" + "\u0301" * 3)
+        ),
     ],
 )
 def test_kit_rules(overrides: dict[str, Any]) -> None:
@@ -157,6 +199,20 @@ def test_categories_are_the_contracts_and_0025s() -> None:
     assert (item["qty"]["minimum"], item["qty"]["maximum"]) == (1, 99)
     assert (item["name"]["minLength"], item["name"]["maxLength"]) == (1, 120)
     assert SCHEMAS["AdminProductCreate"]["properties"]["items"]["maxItems"] == 12
+    # contract-keeper NIT 2: every `items` the server sends is the same bounded list of KitItem
+    summary_product = SCHEMAS["DropSummary"]["properties"]["product"]["properties"]
+    for items in (
+        SCHEMAS["Product"]["properties"]["items"],
+        summary_product["items"],
+        SCHEMAS["AdminProduct"]["properties"]["items"],
+        SCHEMAS["AdminProductCreate"]["properties"]["items"],
+    ):
+        assert (items["maxItems"], items["items"]) == (
+            KIT_MAX_ITEMS,
+            {"$ref": "#/components/schemas/KitItem"},
+        )
+    params = {p["name"]: p["schema"] for p in CONTRACT["paths"]["/drops"]["get"]["parameters"]}
+    assert params["kind"]["enum"] == list(get_args(KindFilter))
 
 
 def test_multi_line_texts_keep_their_lines() -> None:

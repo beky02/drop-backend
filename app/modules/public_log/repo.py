@@ -59,7 +59,8 @@ _MY_BIDS: Final = text("SELECT id FROM bids WHERE drop_id = :d AND user_id = :u"
 # B23a: `GET /winners`. Drops won (O23: forfeited ones too; B23c: the drop's status for 022's
 # `deliveryStatus`), with their product (B33: its kind), the award (never `public_photo_url`), its bid (the
 # handle hashed with it) and the winner's registration (the result's figures, B19b; B33: its entry fee, the
-# drop's: 0003's `registrations_write_guard`); newest `closed_at`
+# drop's once paid: 0003's `registrations_write_guard` binds it when linked, the `entry_paid` CHECK keeps an
+# unlinked one at 0, the invariant `entry_fee_wrong` reports the rest); newest `closed_at`
 # first, ties by id. The inner join leaves out a broken award without a registration (the invariants report
 # it). `q` reads only the product's name and the drop's code, never a `users` column (O23: no search by
 # phone). Four fixed statements (with or without the cursor, with or without `q`), as `drops/repo.py`'s

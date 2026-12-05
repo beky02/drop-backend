@@ -25,9 +25,10 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import text
 
-from app.core.fees import DEFAULT_LADDER_SANTIM, max_spend
+from app.core.fees import DEFAULT_LADDER_SANTIM, max_spend, validate_ladder_santim
+from app.core.limits import addis_day_key
 from app.core.money import Santim
-from app.shared.db import snapshot, tx
+from app.shared.db import db_now_ms, snapshot, tx
 from app.shared.shared_reads import SharedReadCache
 from tests._api import ApiRig
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid
@@ -87,26 +88,29 @@ async def _kit_product(rig: ApiRig) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------ criterion 1: the winner receipt
+_ENTRY_DEBITS = (
+    "SELECT coalesce(sum(amount_santim), 0) FROM ledger_entries WHERE user_id = :u "
+    "AND type = 'ENTRY_FEE_DEBIT' AND ref_id = :d"
+)
+_BID_DEBITS = (
+    "SELECT coalesce(sum(amount_santim), 0) FROM ledger_entries WHERE user_id = :u AND type = 'BID_DEBIT' "
+    "AND ref_id IN (SELECT id FROM bids WHERE drop_id = :d AND user_id = :u)"
+)
+
+
 async def test_winner_receipt_adds_up(rig: ApiRig) -> None:
     """ETB 7 entry, 3 players, 7 bids round robin (the winner's are bids 1, 4 and 7): `entryFeeSantim` + the
     ledger's BID_DEBITs = `winnerSpentSantim`."""
     ran = await ran_drop(rig, bidders=3, bids=7, entry_fee_santim=700)
     winner = ran.bidders[(7 - 1) % 3]
     row = await _winner_row(rig, ran.drop_id)
-    async with snapshot(rig.engine) as conn:
-        bid_fees = -int(
-            (
-                await conn.execute(
-                    text(
-                        "SELECT coalesce(sum(amount_santim), 0) FROM ledger_entries "
-                        "WHERE user_id = :u AND type = 'BID_DEBIT'"
-                    ),
-                    {"u": winner.user_id},
-                )
-            ).scalar_one()
-        )
+    async with snapshot(rig.engine) as conn:  # this drop's debits only (money review NIT 3)
+        params = {"u": winner.user_id, "d": ran.drop_id}
+        entry_fee = -int((await conn.execute(text(_ENTRY_DEBITS), params)).scalar_one())
+        bid_fees = -int((await conn.execute(text(_BID_DEBITS), params)).scalar_one())
     assert row["winnerHandle"] == winner.handle
-    assert (row["entryFeeSantim"], row["winnerBidsUsed"], bid_fees) == (700, 3, 200 + 300 + 500)
+    assert (row["entryFeeSantim"], entry_fee) == (700, 700)  # the ledger's own entry debit
+    assert (row["winnerBidsUsed"], bid_fees) == (3, 200 + 300 + 500)
     assert row["entryFeeSantim"] + bid_fees == row["winnerSpentSantim"] == 1700
     assert (row["registeredCount"], row["kind"]) == (3, "PRODUCT")
 
@@ -121,13 +125,15 @@ async def test_winner_registered_count_is_the_drops(rig: ApiRig) -> None:
             text("UPDATE registrations SET status = 'REFUNDED' WHERE drop_id = :d AND user_id = :u"),
             {"d": first.drop_id, "u": first.losers[0].user_id},
         )
-    rows = (await rig.client.get("/v1/winners")).json()["items"]
-    counts = {r["dropId"]: r["registeredCount"] for r in rows}
-    assert counts == {str(first.drop_id): 2, str(second.drop_id): 2}
-    for drop in (first.drop_id, second.drop_id):
+    rows = {r["dropId"]: r for r in (await rig.client.get("/v1/winners")).json()["items"]}
+    assert {d: r["registeredCount"] for d, r in rows.items()} == {
+        str(first.drop_id): 2,
+        str(second.drop_id): 2,
+    }
+    for drop in (first.drop_id, second.drop_id):  # each drop's own row against its own detail (money NIT 5)
         detail = (await rig.client.get(f"/v1/drops/{drop}")).json()
-        assert detail["registeredCount"] == counts[str(drop)]
-        assert all(r["entryFeeSantim"] == detail["entryFeeSantim"] == 0 for r in rows)
+        assert rows[str(drop)]["registeredCount"] == detail["registeredCount"]
+        assert rows[str(drop)]["entryFeeSantim"] == detail["entryFeeSantim"]
 
 
 class _Clock:
@@ -269,10 +275,10 @@ async def test_max_spend_on_lists_and_detail(rig: ApiRig) -> None:
     default = await rig.scheduled_drop()
     async with tx(rig.engine) as conn:
         product = await insert_product(conn)
-        custom, _ = await insert_drop(conn, product, entry_fee_santim=700, ladder=(100, 150, 250))
+        custom, _ = await insert_drop(conn, product, entry_fee_santim=700, ladder=(200, 300, 500))
     expected = {
         str(default): int(max_spend(Santim(1000), DEFAULT_LADDER_SANTIM)),
-        str(custom): 700 + 100 + 150 + 250,
+        str(custom): 700 + 200 + 300 + 500,
     }
     assert expected[str(default)] == 16_800  # GET /config defaultDrop's
     listed = (await rig.client.get("/v1/drops", params={"status": "upcoming"})).json()["items"]
@@ -282,9 +288,11 @@ async def test_max_spend_on_lists_and_detail(rig: ApiRig) -> None:
 
 
 async def test_max_spend_is_the_enforced_cap(rig: ApiRig) -> None:
-    """Criterion 4: a drop with its own terms (entry ETB 7, ladder ETB 1 / 1.50 / 2.50). A player joins
-    through the API and bids until the server answers NO_BIDS_LEFT: what they spent is the card's figure."""
-    ladder = (100, 150, 250)
+    """Criterion 4: a drop with its own terms (entry ETB 7, ladder ETB 2 / 3 / 5: terms admin create takes,
+    money review NIT 1). A player joins through the API and bids until the server answers NO_BIDS_LEFT: what
+    they spent is the card's figure, and what the limits counted (NIT 2)."""
+    ladder = (200, 300, 500)
+    assert validate_ladder_santim([Santim(f) for f in ladder], Santim(700)) == "OK"
     drop = await live_drop(rig.engine, entry_fee_santim=700, ladder=ladder)
     (player,) = await _people(rig, None, 1, balance_santim=5_000)
     (rival,) = await _people(rig, drop, 1, entry_fee_santim=700, prefix="Rival")
@@ -299,7 +307,15 @@ async def test_max_spend_is_the_enforced_cap(rig: ApiRig) -> None:
     listed = (await rig.client.get("/v1/drops", params={"status": "live"})).json()["items"]
     (card,) = [i for i in listed if i["id"] == str(drop)]
     detail = (await rig.client.get(f"/v1/drops/{drop}")).json()
-    assert mine["spentSantim"] == card["maxSpendSantim"] == detail["maxSpendSantim"] == 1200
+    assert mine["spentSantim"] == card["maxSpendSantim"] == detail["maxSpendSantim"] == 1700
     assert card["maxSpendSantim"] == int(max_spend(Santim(700), [Santim(f) for f in ladder]))
     balance = (await rig.client.get("/v1/wallet", headers=player.headers())).json()["balanceSantim"]
     assert 5_000 - balance == card["maxSpendSantim"]  # what left the wallet
+    async with snapshot(rig.engine) as conn:  # what the limits counted today (Addis day)
+        counted = (
+            await conn.execute(
+                text("SELECT spent_santim FROM spend_counters WHERE user_id = :u AND period = :p"),
+                {"u": player.user_id, "p": addis_day_key(await db_now_ms(conn))},
+            )
+        ).scalar_one()
+    assert int(counted) == card["maxSpendSantim"]

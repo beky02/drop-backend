@@ -183,12 +183,12 @@ info:
         FORFEITED). A change of N is a contract patch, never above 60. Such an answer is the same for everyone and
         may be up to N seconds old (counts, statuses, `joinOpen`, a LIVE drop's `deadlineAt`, which each bid moves
         later, a handle; a drop's status and start follow the next sentence): the server keeps it for up to N
-        seconds itself, and a shared cache may too. **An admin's or the engine's change to a drop** (publish,
+        seconds itself (no shared cache stands in front of the API today: one added there would change the Server
+        time rule above first). **An admin's or the engine's change to a drop** (publish,
         postpone, cancel, pause, resume, start, close; B31a, 0.13.38) **ends the server's own shared copies of the
         drop reads** (`GET /drops/{dropId}`, `GET /drops/by-code/{code}` and every `GET /drops` page): within about
         a second of the change, no read is answered from a copy made before it. While the server can't hear these
-        changes (its event channel down or behind) a copy may still be up to N seconds old, as before; a cache
-        outside the server may serve one for up to N seconds. Counts, a LIVE drop's `deadlineAt`, a `joinOpen` that
+        changes (its event channel down or behind) a copy may still be up to N seconds old, as before. Counts, a LIVE drop's `deadlineAt`, a `joinOpen` that
         turns with time (at `registrationOpensAt`, at `deadlineAt`), a prize's end (AWARDED → FULFILLED or
         FORFEITED) and a winner's handle aren't such changes: they stay up to N seconds old. An answer from a cache (the server's own included) may carry `Age`, for caches: the app
         needn't read it. Count down from the live socket in the live room, never from a shared `deadlineAt`. **An
@@ -2818,7 +2818,10 @@ paths:
         (a URL with a port matches none; → 422, `errors[].type` `product.image_host`). Names, kit item names, spec
         keys and values and the two references fill one line (no line breaks). The texts users see (name, kit item
         names, specs, warranty, delivery terms, the reference source and the retailer reference) take no phone
-        numbers, long digit runs, emails, links or control characters (→ 422). A business kit (B33, 0.13.41) is
+        numbers, long digit runs, emails, links or control characters (→ 422); since 0.13.41 a link includes a bare
+        domain (`shop.com`, `drop.et/x`), a `t.me` / `wa.me` / `telegram.me` handle and a `javascript:` text, and a
+        text takes at most 2 combining marks in a row; a product's and a kit item's name needs a letter or a digit
+        (never only blank-looking characters). A business kit (B33, 0.13.41) is
         `kind` KIT with 2–12 `items`; a PRODUCT takes none (→ 422, `errors[].loc` `[body, items]`). A kit drop is made
         and run as any drop (`POST /admin/drops` with the kit's `productId`): one winner gets the whole kit. A retry
         with the same Idempotency-Key returns the stored response.
@@ -3907,7 +3910,13 @@ components:
       additionalProperties: false
       properties:
         qty: { type: integer, minimum: 1, maximum: 99 }
-        name: { type: string, minLength: 1, maxLength: 120, description: "One line, one language, like a product name" }
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: >-
+            One line, one language, like a product name. Plain text: show it as text, never as HTML or Markdown, and
+            never make it a link
 
     DropStatus:
       type: string
@@ -3970,15 +3979,16 @@ components:
               items: { $ref: "#/components/schemas/KitItem" }
               description: As `Product.items` (a kit card lists them; empty for a PRODUCT)
             referencePriceSantim: { type: [integer, "null"], description: "As `Product.referencePriceSantim`" }
-        entryFeeSantim: { type: integer }
-        registeredCount: { type: integer }
+        entryFeeSantim: { type: integer, minimum: 0 }
+        registeredCount: { type: integer, minimum: 0 }
         maxSpendSantim:
           type: integer
           minimum: 0
           description: >-
             The most one player can spend in this drop: its entry fee + every fee on its ladder (B33, 0.13.41; also on
-            `DropDetail`). The server caps every player there (no bid past the ladder's end). Admin sets each drop's
-            terms, so show this drop's figure on its card; a line about every drop reads `GET /config`
+            `DropDetail`). The server caps every player there (no bid past the ladder's end). Gross: a refund doesn't
+            lower it, and a player's own daily or monthly limit may stop them sooner. Admin sets each drop's terms, so
+            show this drop's figure on its card; a line about every drop reads `GET /config`
             `defaultDrop.maxSpendSantim`.
         bidCount: { type: integer }
         winnerHandle: { type: [string, "null"] }
@@ -4463,7 +4473,12 @@ components:
       required: [name, condition, category, costSantim, images]
       additionalProperties: false
       properties:
-        name: { type: string, minLength: 1, maxLength: 120, example: "Galaxy A17 128 GB" }
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+          example: "Galaxy A17 128 GB"
+          description: "One line with a letter or a digit; the text rules are `POST /admin/products`'s (0.13.41: links include bare domains)"
         kind: { $ref: "#/components/schemas/ProductKind", default: PRODUCT }
         items:
           type: array
@@ -4472,8 +4487,9 @@ components:
           items: { $ref: "#/components/schemas/KitItem" }
           description: >-
             A KIT's items, 2–12, in the order users see them (each name follows `name`'s rules: one line, no blanks
-            at either end, no phone numbers, long digit runs, emails, links or control characters); none for a
-            PRODUCT (→ 422 either way, `errors[].loc` `[body, items]`). Names may repeat.
+            at either end, a letter or a digit, no phone numbers, long digit runs, emails, links, contact handles or
+            control characters: see `POST /admin/products`); none for a PRODUCT (→ 422 either way, `errors[].loc`
+            `[body, items]`). Names may repeat.
         specs:
           type: object
           maxProperties: 30
@@ -4869,6 +4885,7 @@ components:
             minPlayersToShow:
               type: integer
               minimum: 0
+              maximum: 1000000
               description: The smallest player count shown while `launchMode` is true; 50 by default
         minAppBuild:
           type: integer
@@ -4978,7 +4995,7 @@ components:
             maxSpendSantim:
               type: integer
               minimum: 1
-              description: "The drop's entry + sum(ladder), as DropDetail's (\"Spent ETB 28 of 168\")"
+              description: "The drop's entry + sum(ladder), as `DropSummary.maxSpendSantim` (\"Spent ETB 28 of 168\")"
             isLeader: { type: boolean, description: "As `MyDropState.isLeader`: never on a CANCELLED drop" }
             nextFeeSantim:
               type: [integer, "null"]
@@ -5106,8 +5123,9 @@ components:
           type: integer
           minimum: 0
           description: >-
-            The entry fee the winner paid, which is the drop's entry fee (B33, 0.13.41). With the winner's bid fees
-            it makes `winnerSpentSantim`: the receipt's "ETB 10 entry + 5 bids" reads this and `winnerBidsUsed`
+            The entry fee the winner paid, which is the drop's entry fee (B33, 0.13.41). With the bid fees the winner
+            paid from the balance it makes `winnerSpentSantim`: the receipt's "ETB 10 entry + 5 bids" reads this and
+            `winnerBidsUsed`
         winnerHandle:
           type: string
           description: >-

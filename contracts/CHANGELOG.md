@@ -36,6 +36,22 @@ event or golden change; migration 0025 (`products.kind`, `products.items`).
   ladder's fees, the cap the server enforces (no bid past the ladder's end), so a card shows its own figure without
   the detail read. `DropDetail` already carried it (now with `minimum: 0`). Lines about every drop keep reading
   `GET /config` `defaultDrop.maxSpendSantim`.
+- **Admin text rules, tightened (admin clients only; security review MINOR 1, B29's NIT 7):** a product's texts
+  (name, kit item names, specs, warranty, delivery terms, the references) now also refuse a bare-domain link
+  (`shop.com`, `drop.et/x`), a `t.me` / `wa.me` / `telegram.me` handle, a `javascript:` text and more than 2
+  combining marks in a row; a name (a product's, a kit item's) needs a letter or a digit. A body B29 took may now
+  answer 422 (`errors[].loc` names the field); "2.5L", "v1.2", "Wi-Fi 6" and "55-inch TV" still pass. Item names
+  are plain text (`KitItem.name`): never HTML, Markdown or a link. Not breaking for the mini-app (it never writes
+  products).
+- **Deploy order:** migrate first (0025, between drops: it refuses with 55006 while a drop is LIVE or PAUSED;
+  `lock_timeout` 2 s, retry on 55P03), then the API, the gateways, the engine and the worker. A 0.13.41 process
+  on 0024 fails every drop read, list, publish and `/winners` (42703); a 0.13.40 process runs on 0025 unchanged
+  (its new products take PRODUCT and `[]`). To undo: roll the code back first, then downgrade (refused while a
+  KIT or a product of a B33 category exists, or a drop runs). An admin retry across the deploy with the same
+  Idempotency-Key replays: a product's stored answer from 0.13.40 is sent with `kind` PRODUCT and `items` `[]`.
+  **Frontend: server first.** A 0.13.40 server ignores `kind` (it lists every drop) and leaves out
+  `product.kind` / `items`, `maxSpendSantim`, `Winner.registeredCount` / `entryFeeSantim` / `kind` and
+  `display`: show the kits row only for items whose `product.kind` is KIT (a missing `kind` reads as PRODUCT).
 - **Server time (info, drop-frontend's ask through /pm):** the offset rule no longer excludes the shared reads. A
   shared read's answer, token-less included, carries an `X-Server-Time` stamped when the API sent it, also when the
   API replays it from its own copy (the header middleware stands outside that copy; `max-age=0`, so a browser never
@@ -45,7 +61,9 @@ event or golden change; migration 0025 (`products.kind`, `products.items`).
 - **Frontend:** the kits row and big cards (`kind=kit`), the kit badge on winner cards, launch mode, the receipt's
   entry + bids and player count, the card's own max. No contract request is answered (the shapes came from the V3
   joint plan, step 3). **Sync 0.13.41:** generated types gain `ProductKind`, `KitItem`, `Config.display` and the new
-  members; marks unchanged (B21h 1, B23f 1). B21j's planned bump moves to the next free patch.
+  members (fixtures typed as `DropSummary`, `Product`, `Winner` or `Config` need the new required members;
+  `openapi-typescript` renders `AdminProductCreate.kind` / `items` as required, like `specs`, though the server
+  defaults them); marks unchanged (B21h 1, B23f 1). B21j's planned bump moves to the next free patch.
 
 ## 0.13.40 — 2026-12-04
 Patch bump (after B28a's 0.13.39). B25e (4 Dec 2026; the owner's ask in /pm's session: a test drop on staging should

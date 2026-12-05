@@ -146,6 +146,39 @@ def _version(urls: DbUrls) -> list[Any]:
     return _admin(urls, "SELECT version_num FROM alembic_version")
 
 
+# written as the superuser under `replica` (a LIVE row straight away, as test_b26_migration does)
+_RUNNING_DROP = (
+    "INSERT INTO drops (id, product_id, status, registration_opens_at, start_at, fee_ladder_santim, phases, "
+    "max_duration_s, min_registrations, started_at, deadline_at, paused_total_ms) VALUES (:id, :p, :s, "
+    "'2026-12-01T10:00:00Z', '2026-12-01T12:00:00Z', '{200}', '[]', 3600, 0, '2026-12-01T12:00:00Z', "
+    "'2026-12-01T12:05:00Z', 0)"
+)
+
+
+@pytest.mark.parametrize("status", ["LIVE", "PAUSED"])
+def test_upgrade_and_downgrade_refuse_while_a_drop_runs(db_urls: DbUrls, status: str) -> None:
+    """Concurrency review MINOR 1: 0025 holds `products`, which the gateway's snapshot joins: between drops
+    only, refused (55006) before any lock is queued; applied once no drop runs."""
+    cfg = alembic_config(db_urls.mig_db_migrator)
+    command.upgrade(cfg, BEFORE)
+    try:
+        product, drop = uuid.uuid4(), uuid.uuid4()
+        _admin(db_urls, _OLD_PRODUCT, {"id": product})
+        _admin(db_urls, _RUNNING_DROP, {"id": drop, "p": product, "s": status})
+        with pytest.raises(DBAPIError, match="apply or undo 0025 between drops") as err:
+            command.upgrade(cfg, KINDS)
+        assert sqlstate_of(err.value) == "55006" and _version(db_urls) == [(BEFORE,)]
+        _admin(db_urls, "UPDATE drops SET status = 'CANCELLED' WHERE id = :d", {"d": drop})
+        command.upgrade(cfg, KINDS)
+        _admin(db_urls, "UPDATE drops SET status = :s WHERE id = :d", {"s": status, "d": drop})
+        with pytest.raises(DBAPIError, match="apply or undo 0025 between drops"):
+            command.downgrade(cfg, BEFORE)
+        assert _version(db_urls) == [(KINDS,)]
+    finally:
+        _admin(db_urls, "TRUNCATE products CASCADE")
+        command.downgrade(cfg, "base")
+
+
 def test_existing_rows_become_products(db_urls: DbUrls) -> None:
     """Criterion 2d: a product written at 0024 reads PRODUCT with `[]` once 0025 is applied (no rewrite)."""
     cfg = alembic_config(db_urls.mig_db_migrator)

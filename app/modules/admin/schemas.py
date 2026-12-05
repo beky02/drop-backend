@@ -9,6 +9,7 @@ list lengths are capped only so a request stays small.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 import uuid
 from typing import Annotated, Any, Literal, Self
@@ -273,17 +274,44 @@ MAX_SPECS = 30
 MAX_SANTIM = 1_000_000_000  # ETB 10 M: a product price, not a ledger amount
 
 
+# B33 security review MINOR 1 (B29 NIT 7): links `public_text_problem` lets through, now on every list card
+# through kit items: a contact handle's host, a script scheme, a bare domain with a common top-level domain.
+# "2.5L", "v1.2", "Wi-Fi 6" and "55-inch TV" still pass.
+_BARE_LINK = re.compile(
+    r"(?i)\b(?:t|wa|telegram)\.me\b|\b(?:javascript|vbscript):"
+    r"|\b[a-z0-9-]{2,}\.(?:com|net|org|et|me|io|ly|app|link|info|biz|xyz|gg|co)\b"
+)
+MAX_MARKS_IN_A_ROW = 2  # B33 security NIT 1: no script these names use stacks more combining marks
+# B33 security NIT 1: Hangul fillers (their NFKC forms are letters) count as no letter
+_FILLERS = frozenset("\u115f\u1160\u3164\uffa0")
+
+
 def public_text(value: str) -> str:
     """B29 (plan D3): a product text every user sees: no blanks at either end, no personal data, links or
-    control characters (`public_text_problem`)."""
+    control characters (`public_text_problem`). B33: no bare-domain link or contact handle (`_BARE_LINK`), no
+    run of more than `MAX_MARKS_IN_A_ROW` combining marks."""
     if value != value.strip():
         raise ValueError("no leading or trailing blanks")
-    problem = public_text_problem(value)
+    problem = public_text_problem(value) or ("a link" if _BARE_LINK.search(value) else None)
     if problem is not None:
         raise ValueError(
             f"the text must not contain {problem}: no phone numbers, long digit runs, emails, links or other "
             "personal data"
         )
+    run = 0
+    for c in value:
+        run = run + 1 if unicodedata.category(c) in ("Mn", "Me") else 0
+        if run > MAX_MARKS_IN_A_ROW:
+            raise ValueError("too many combining marks in a row")
+    return value
+
+
+def shows_a_word(value: str) -> str:
+    """B33 security NIT 1: a name (a product's, a kit item's) shows at least one letter or digit, never only
+    blank-looking characters (fillers, braille blanks, marks)."""
+    shown = unicodedata.normalize("NFKC", value)
+    if not any(unicodedata.category(c)[0] in "LN" and c not in _FILLERS for c in shown):
+        raise ValueError("a name needs a letter or a digit")
     return value
 
 
@@ -298,7 +326,9 @@ def single_line(value: str) -> str:
 
 PublicText = AfterValidator(public_text)
 SingleLine = AfterValidator(single_line)
-Name = Annotated[str, StringConstraints(min_length=1, max_length=120), PublicText, SingleLine]
+Name = Annotated[
+    str, StringConstraints(min_length=1, max_length=120), PublicText, SingleLine, AfterValidator(shows_a_word)
+]
 SpecKey = Annotated[str, StringConstraints(min_length=1, max_length=60), PublicText, SingleLine]
 SpecValue = Annotated[str, StringConstraints(min_length=1, max_length=300), PublicText, SingleLine]
 Line500 = Annotated[str, StringConstraints(min_length=1, max_length=500), PublicText, SingleLine]

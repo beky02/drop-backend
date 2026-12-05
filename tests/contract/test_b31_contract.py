@@ -99,7 +99,9 @@ def test_a_drop_change_ends_the_drop_copies(contract: dict[str, Any]) -> None:
     assert "within about a second of the change" in sentence
     deaf = "can't hear these changes (its event channel down or behind) a copy may still be up to N seconds"
     assert deaf in sentence
-    assert "a cache outside the server may serve one for up to N seconds" in sentence
+    # B33 (0.13.41, contract-keeper MINOR 3): no shared cache stands in front of the API: none named here
+    assert "a cache outside the server may serve one" not in sentence
+    assert "no shared cache stands in front of the API today" in rule
     # what no change ends (contract-keeper MINOR 2): live state, time, and the writes with no `drops` row
     assert (
         "Counts, a LIVE drop's `deadlineAt`, a `joinOpen` that turns with time (at `registrationOpensAt`, at "

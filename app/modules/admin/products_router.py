@@ -65,6 +65,14 @@ def hashed_body(body: AdminProductCreateIn) -> dict[str, Any]:
     return data
 
 
+def stored_answer(body: Any) -> Any:
+    """A replay's body (B33 contract-keeper MINOR 1): one stored by 0.13.40 has no `kind` / `items`; its hash
+    matched a PRODUCT's (`hashed_body`), so it is answered as 0.13.41's `AdminProduct` of a PRODUCT."""
+    if isinstance(body, dict) and "kind" not in body:
+        return {**body, "kind": "PRODUCT", "items": []}
+    return body
+
+
 @router.post("/products", status_code=201, response_model=AdminProductOut)
 async def create(
     request: Request, body: AdminProductCreateIn, key: IdempotencyKey, admin: CatalogueAdmin
@@ -75,7 +83,7 @@ async def create(
         await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
-            return JSONResponse(stored.body, status_code=stored.status_code)
+            return JSONResponse(stored_answer(stored.body), status_code=stored.status_code)
         product = await create_product(conn, body.spec(), hosts)
         out = product_out(product)
         await store(conn, admin.admin_id, key, req_hash, 201, out, scope="admin")

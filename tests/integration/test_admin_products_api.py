@@ -297,7 +297,7 @@ async def test_create_kit(api: ApiRig) -> None:
     )
     data = json.loads(data) if isinstance(data, str) else data
     assert (data["kind"], data["itemCount"], data["category"]) == ("KIT", 3, "GAMING")
-    assert not any(i["name"] in json.dumps(data) for i in GAME_ZONE)  # no text in the permanent log
+    assert not any(str(i["name"]) in json.dumps(data) for i in GAME_ZONE)  # no text in the permanent log
     listed = (await api.client.get(PATH, headers=api.admin_headers())).json()
     assert listed == [kit]
 
@@ -321,3 +321,26 @@ async def test_a_kit_makes_a_drop(api: ApiRig) -> None:
     await api.publish(created.json()["id"])
     public = (await api.client.get(f"/v1/drops/{created.json()['id']}")).json()
     assert (public["product"]["kind"], public["product"]["items"]) == ("KIT", GAME_ZONE)
+
+
+async def test_a_replay_stored_before_b33_answers_as_0_13_41(api: ApiRig) -> None:
+    """Contract-keeper MINOR 1: a key stored by 0.13.40 (its body has no `kind` / `items`, its hash leaves the
+    defaults out) replays after the deploy as a 0.13.41 `AdminProduct` of a PRODUCT, never creating twice."""
+    from app.modules.admin.products_router import hashed_body
+    from app.modules.admin.schemas import AdminProductCreateIn
+    from app.shared.db import tx
+    from app.shared.idempotency import request_hash, store
+
+    key = uuid.uuid4()
+    first = (await _create(api, _body(), key)).json()
+    old_body = {k: v for k, v in first.items() if k not in ("kind", "items")}  # as 0.13.40 stored it
+    req_hash = request_hash(
+        "POST", "/admin/products", hashed_body(AdminProductCreateIn.model_validate(_body()))
+    )
+    other_key = uuid.uuid4()
+    async with tx(api.engine) as conn:
+        await store(conn, DEV_ADMIN_ID, str(other_key), req_hash, 201, old_body, scope="admin")
+    before = await _counts(api)
+    again = await _create(api, _body(), other_key)
+    assert (again.status_code, again.json()) == (201, first)  # kind PRODUCT, items []
+    assert (await _counts(api))[0] == before[0]  # no second product

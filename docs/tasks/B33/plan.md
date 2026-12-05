@@ -46,6 +46,14 @@ contract). Migration **0025** (§3). Scope brief: the project lead, 5 Dec 2026 (
   `items`. `POST /admin/products`: the audit line gains `kind` and `itemCount`, still no text.
 - Left alone: `MyDropRow.product`, `AdminDropRow` (no product object), the WS schema (no product; its snapshot already
   carries `maxSpendSantim`).
+- **Added after the plan gate (recorded here, contract-keeper NIT 4):**
+  - the "Server time and CORS" rule lets a shared read's answer give the clock offset (`ca44630`, descriptions
+    only: drop-frontend's ask through /pm, 5 Dec 2026); `GET /config` stays excluded; the Cache-Control rule no
+    longer names a cache in front of the API (none stands there; staging's Cloudflare answers `DYNAMIC`);
+  - the admin product text rules tightened (security review MINOR 1, NIT 1: bare-domain links, contact handles,
+    `javascript:`, combining-mark runs, a name needs a letter or a digit), and `KitItem.name` is plain text;
+  - a Deploy order line (contract-keeper MAJOR 1); an admin replay stored by 0.13.40 answers as 0.13.41's
+    `AdminProduct` (MINOR 1); `minimum: 0` on `DropSummary`'s counts and fees, `maximum` on `minPlayersToShow`.
 - `info.version` 0.13.41; `CHANGELOG` (what the mini-app sees: new fields and a filter, nothing changes for a client
   that ignores them, new category values with OTHER's picture as the fallback); README's contract line.
 
@@ -159,7 +167,9 @@ New: `tests/integration/test_b33_home_additions.py`, `tests/integration/test_b33
 - **Enum widening** reaches strict decoders of `MyDropRow` and admin answers too; drop-frontend agreed to fall back to
   OTHER's picture. If contract-keeper calls it breaking, that goes to the owner.
 - **Entry fee:** a published drop's entry fee can't change (0003 `drops_terms_frozen`) and a registration's must equal
-  the drop's when linked (0003 `registrations_write_guard`), so the winner's `entryFeeSantim` is the drop's.
+  the drop's when linked (0003 `registrations_write_guard`); an unlinked one stays 0 (the `entry_paid` CHECK) and
+  the invariant `entry_fee_wrong` reports the rest (money review NIT 6), so the winner's `entryFeeSantim` is the
+  drop's. In that broken state the receipt would show 0, and entry + bids = total would still hold.
 - **B28b's admin body cap (64 KiB):** `items` adds at most ~6 KB to the worst `AdminProductCreate` (12 × 120 chars,
   4-byte characters); B28b's session is told.
 - **Shared files with B28b:** `contracts/openapi.yaml` (other sections), `CHANGELOG.md`, README's Next up. Whoever
