@@ -35,9 +35,9 @@ CONSENT_BY_BODY = {
     ("PATCH", "/v1/me/preferences"): "if not body.only_turns_off():",
     ("PUT", "/v1/awards/{dropId}/photo-consent"): "if body.show:",
 }
-# Writes that always need the consent but check it in their handler, after the body and the Idempotency-Key, in
-# the order the contract states for them (a dependency runs before FastAPI reads the header and the body). B34b:
-# the poll vote (plan D1), whose handler's first statement is the check
+# Writes that always need the consent but check it in their handler, after the body and the Idempotency-Key,
+# in the order the contract states for them (a dependency runs before FastAPI reads the header and the body).
+# B34b: the poll vote (plan D1), whose handler's first statement is the check
 # (tests/integration/test_b34b_vote_api.py::test_consent_and_the_order_of_checks proves the 403).
 CONSENT_IN_HANDLER = {("POST", "/v1/polls/{pollId}/votes")}
 
@@ -119,7 +119,9 @@ def test_routes_that_check_consent_in_the_handler_do_so_first() -> None:
             assert consented_user not in by_route[(method, path)], (method, path)
             (func,) = ast.parse(textwrap.dedent(inspect.getsource(route.endpoint))).body
             assert isinstance(func, ast.AsyncFunctionDef | ast.FunctionDef), (method, path)
-            body = [s for s in func.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))]
+            body = [
+                s for s in func.body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant))
+            ]
             assert ast.unparse(body[0]) == "require_consent(request, user)", (method, path)
     assert found == CONSENT_IN_HANDLER
 
