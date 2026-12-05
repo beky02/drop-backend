@@ -35,7 +35,12 @@ F11 builds on B26c. M3: B23f (the photo). Before paid production: B20e (top-ups)
 - **Next:** [B28b](B28b/spec.md) — a request-body cap in the app where no nginx stands (Render staging): 413 over
   16 KiB (public) / 64 KiB (admin) (S–M, ~1–1.5 h + `make perf AB=main`, owed). A security MAJOR on staging, before a
   demo with anyone outside the team; B32 waits on your go.
-- **Then:** [B32](B32/spec.md) — the close and the cancel on the socket with no read per player (drop-frontend's 026,
+- **Then:** [B33](B33/spec.md) — the V3 Home's small additions: the winner receipt's count and entry fee, business
+  kits (a product kind with items, a `kind` filter on the lists), launch mode in `GET /config`, each drop's
+  `maxSpendSantim` (shapes confirmed by drop-frontend's PM, 5 Dec; their kits row and launch mode wait on it; M, one
+  contract version and one migration, no perf path). It shares no file, contract version or migration with B28b, so
+  it can run alongside it. Polls and Telegram sign-in (the owner's yes, 5 Dec) get their specs next
+  (`docs/v3-joint-plan.md`). Then [B32](B32/spec.md) — the close and the cancel on the socket with no read per player (drop-frontend's 026,
   F75; additive contract; M, or L split at its plan gate; perf: engine and gateway), once you say go;
   [B21j](B21j/spec.md) — the leave's in-progress rule, after your D1 and the quiet slot's perf; [B12h](B12h/spec.md) —
   503s in the contract, after B21j. Each contract change takes the next free patch (0.13.41 the first).
