@@ -85,5 +85,6 @@ reads these lines. A parked task is never picked. Remove its line to bring it ba
 - [B25c](B25c/spec.md) — superseded: folded into B26c (merged `26c1eed`, 3 Dec 2026) at B26c's plan gate, under the
   owner's standing approval; the owner started B26c and chose its version (0.13.36).
 - [B26](B26/spec.md) — superseded: split into B26a (merged f6b45b0), B26b (merged b85a3b8) and B26c, the owner, 28 Nov 2026.
-- The starter drop (no task ID yet) — deferred: no starter drop for now, the owner, 25 Nov 2026 (plan O2, P3).
+- The starter drop (no task ID yet) — deferred: no starter drop for now, the owner, 25 Nov 2026 (plan O2, P3);
+  kept parked when the V3 Home design showed one, the owner, 5 Dec 2026 (`docs/v3-joint-plan.md`).
   No drop `kind`, eligibility, `starterDrop` config, Home card or airtime prize in phase 1.

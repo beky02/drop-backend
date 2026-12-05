@@ -85,6 +85,22 @@ These are in addition to the handoff's own V3-1…V3-6:
 5. **Polls in phase 1?**
 6. **Guests and live clocks:** shared lists only (no change), or a guest socket?
 
+## The owner's decisions (5 Dec 2026, in drop-backend's /pm session)
+
+| Point | The owner's answer | What it means |
+|---|---|---|
+| The starter drop | "no starter drop for now, keep it parked" | It stays parked. The first-visit Home is drawn without it: no starter Next up and no "Join the starter drop" step |
+| The vote ("You pick the next prize") | "lets have the vote" | A backend task: polls (Q4) |
+| The reminder bell on drops you haven't joined | "lets not worry about" it | Not now (Q5). The card's bell is left out of V3 for now |
+| Telegram sign-in | "lets have the telegram sign in option" | A backend task (Q8), with a security review |
+| "Call me with the code" by voice | "lets remove" it | Removed from the sign-in sheet (Q7). The backend keeps answering 409 `CHANNEL_UNAVAILABLE` |
+| One account per phone number (V3-6) | "lets have One account per phone number" | Phone code and Telegram land on the account of that phone number. When phase 2's telebirr login is built, it links to the phone account by its number too. This answers O11 and replaces ADR-018 Decision 1's "decided after the demo". The telebirr task updates the TDD §2.1 and ADR-018 text, with a security review |
+| Live clocks for guests (Q1) | Asked for a plain explanation first | Open |
+
+Still open on drop-frontend's side: the launch-mode threshold (V3-1), the default language, the hero's winner rules
+(V3-3), the analytics destination. V3-5 (one winner gets the whole kit) takes the suggested yes unless the owner says
+otherwise.
+
 ## drop-frontend's questions, answered (5 Dec 2026)
 
 drop-frontend's map is in `../drop-frontend/docs/tasks/F77/v3-map.md`. It keeps our contract over `API.md`: santim,
