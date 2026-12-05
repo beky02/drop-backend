@@ -32,10 +32,10 @@ reaches that account. A new number goes on to the usual sign-up: handle, 18+ and
 
 ## Scope
 1. **Start:** `POST /auth/telegram/start`, token-less.
-   - It returns `{deepLink, pollToken, expiresAt}`, where `deepLink` is `https://t.me/<bot>?start=<nonce>`.
-   - The nonce and the poll token are separate random secrets (at least 128 bits each), stored only hashed, single use,
+   - It returns `{deepLink, statusToken, expiresAt}`, where `deepLink` is `https://t.me/<bot>?start=<nonce>`.
+   - The nonce and the status token are separate random secrets (at least 128 bits each), stored only hashed, single use,
      and valid for 5 minutes (a setting).
-   - The nonce travels through Telegram, so anyone holding the link sees it. The poll token goes only to the client
+   - The nonce travels through Telegram, so anyone holding the link sees it. The status token goes only to the client
      that started, and it alone can collect the result.
    - Limits per client IP and per IPv6 site, as the OTP start has them.
 2. **The bot's webhook:** `POST /webhooks/telegram`.
@@ -44,7 +44,7 @@ reaches that account. A new number goes on to the usual sign-up: handle, 18+ and
    - **`/start <nonce>` from a user:** the bot replies with one "Share my phone number" contact button.
    - **A contact message:**
      - It counts only if `contact.user_id` equals `from.id`. Someone could share another person's contact, so any other
-       contact is refused with a reply, and nothing changes.
+       contact is refused with a reply: no one is signed in, and the status turns `REJECTED`.
      - The number is normalised to E.164 and must be an Ethiopian mobile number (`+2519…` / `+2517…`).
      - In staging it must be on `OTP_ALLOWED_NUMBERS`, as for SMS codes.
      - Then the nonce is confirmed: with the account of that number (signed in), or with a sign-up token bound to the
@@ -52,14 +52,21 @@ reaches that account. A new number goes on to the usual sign-up: handle, 18+ and
      - The bot replies "Done, go back to DROP", and it never repeats the number in full.
    - **Calls to Telegram** (the replies, `setWebhook`) go through a new port in `app/shared/ports.py`, with a mock
      adapter for tests and dev, and never run inside a database transaction.
-3. **Status:** `GET /auth/telegram/status`, with the poll token in a header, never the URL (privacy rule: no secrets
-   in query strings).
-   - It returns `PENDING`, `SIGNED_IN` with a session, `PROFILE_REQUIRED` with a `signupToken` (as `/auth/otp/verify`
-     answers), or `EXPIRED`.
-   - A session or sign-up token is handed out once. A later read gets `EXPIRED`, and a replay never re-sends a secret
-     (B16's rule).
-   - The app polls about every 2 seconds for up to 5 minutes. The plan sets the limit so that rhythm passes and a
-     flood doesn't.
+3. **Status:** `GET /auth/telegram/status`, with the status token in a header, never the URL (privacy rule: no
+   secrets in query strings). Its `status` is one of four (drop-frontend's F82 note):
+   - `PENDING`;
+   - `CONFIRMED`, carrying the same answer as `/auth/otp/verify`: `result` `SIGNED_IN` with a session for an existing
+     phone account, or `PROFILE_REQUIRED` with a `signupToken` for a new number. The sheet then reuses the usual
+     sign-up, with no new branch;
+   - `EXPIRED`;
+   - `REJECTED` with a `reason`, for example `CONTACT_MISMATCH` (someone else's contact) or `NOT_ETHIOPIAN_NUMBER`.
+     The plan lists every reason. drop-frontend brings their copy to the owner.
+
+   A suspended or closed account gets what `/auth/otp/verify` gives it today; the plan says how that maps here. A
+   session or sign-up token is handed out once. A later read gets `EXPIRED`, and a replay never re-sends a secret
+   (B16's rule). The app polls every 2 seconds while the Telegram step is open, up to `expiresAt`, with no socket.
+   Status is rate-limited per status token, so that rhythm passes and a flood doesn't. Start is limited per client IP
+   and IPv6 site, as the OTP start is.
 4. **The account:**
    - `users` gains `telegram_user_id` (bigint, unique, nullable), recorded when a Telegram sign-in reaches or creates
      the account.
@@ -112,20 +119,20 @@ reaches that account. A new number goes on to the usual sign-up: handle, 18+ and
 - Telegram notifications or reminders.
 - A Telegram Login Widget (the bot's contact flow is the design).
 - Unlinking Telegram from an account (a later support tool).
-- The sheet itself (drop-frontend's F82).
+- The sheet itself (drop-frontend's F82; Telegram shows only outside telebirr).
 
 ## Acceptance criteria
-1. Start → the bot's `/start` → the player's own contact → status gives `SIGNED_IN` for an existing number or
-   `PROFILE_REQUIRED` for a new one, through the mock Telegram adapter (an integration test of the whole flow).
-2. A contact whose `user_id` isn't the sender's changes nothing (a test). So does a non-Ethiopian number, or in staging
-   one off the allow list.
+1. Start → the bot's `/start` → the player's own contact → status gives `CONFIRMED` with `SIGNED_IN` for an existing
+   number or `PROFILE_REQUIRED` for a new one, through the mock Telegram adapter (an integration test of the whole flow).
+2. A contact whose `user_id` isn't the sender's signs no one in, and the status says `REJECTED` `CONTACT_MISMATCH` (a
+   test). So does a non-Ethiopian number (`NOT_ETHIOPIAN_NUMBER`), or in staging one off the allow list.
 3. The webhook without the right secret header is 401 and does nothing. An update sent twice acts once.
-4. The nonce and the poll token work once and expire after 5 minutes. A second status read after `SIGNED_IN` gives no
-   second session. The poll token is never accepted from the URL.
+4. The nonce and the status token work once and expire after 5 minutes. A second status read after `CONFIRMED` gives
+   no second session. The status token is never accepted from the URL.
 5. Questions (a) and (b) are answered as the plan chose, with a test each, and the owner's answer recorded if the plan
    asked.
 6. With the flag off, the routes answer 404 and the webhook acts on nothing.
-7. No log line, audit row, outbox row or job argument carries a full phone number, the nonce, the poll token, the bot
+7. No log line, audit row, outbox row or job argument carries a full phone number, the nonce, the status token, the bot
    token or the webhook secret (a test like B16's).
 8. Contract drift passes. The ADR and TDD §2.1 say one account per phone number.
 

@@ -42,26 +42,31 @@ DROP staff open a poll, close it, and then publish the winning prize as a normal
      `endsAt`.
    - **The percentages add up to exactly 100** when there are votes (largest remainder). All are 0 with no votes. This
      is a pure function in `app/core` with property tests (no golden file: no clock, fee or limit maths).
-   - It is token-less and shared under B31's rule, up to N seconds old (the plan picks N, about 10 s). It carries
-     nothing personal, and an Authorization header doesn't change it.
+   - It is token-less and shared under B31's rule, up to N seconds old. The plan picks N within drop-frontend's 30–60 s:
+     the app reads it with the Home's lists, and there is no socket event. It carries nothing personal, and an
+     Authorization header doesn't change it.
    - The plan says how totals are counted cheaply at 10,000 voters: one grouped count served from the shared cache,
      or a counter row updated in the vote's transaction.
-3. **The voter's choice:** a private read, for example `GET /polls/{id}/me` → `{optionId}` or null. It needs a session,
-   not the current consent. The plan may instead put it on the vote's answer and an existing private read, with its
-   reason.
+3. **The voter's choice is on `GET /me`**, which the app reads once a session, so there's no new private read on every
+   Home open (drop-frontend's F81 note).
+   - `Me.openPollChoice` is `{pollId, optionId}` for the open poll if the caller voted, else null.
+   - `users` reads it through `polls`' `interface.py`.
+   - The plan checks that `/me`'s query cost stays flat: one indexed lookup on (poll, user).
 4. **The vote:** `POST /polls/{id}/votes` with `{optionId}`.
    - It needs a session and the current consent, and an active account. Suspended or closed accounts get 403, as on
      other writes.
    - It takes an `Idempotency-Key`. A replay returns the stored answer.
    - The order of checks is the `/me/*` writes' order (session → body and Idempotency-Key → consent → rate limit),
      using the writes' bucket or its own; the plan picks.
-   - Answers:
+   - Answers (drop-frontend's F81 note):
+     - a guest → 401, and the app opens sign-in first;
      - a second vote in the same poll → 409 `ALREADY_VOTED`, with the choice unchanged;
      - an option of another poll → 422;
-     - a poll that isn't OPEN, or past `ends_at` → 409 `POLL_CLOSED`;
-     - an unknown poll → 404.
+     - a CLOSED poll, or one past `ends_at` → 410 `POLL_CLOSED`;
+     - an unknown poll or a DRAFT one → 404.
    - **"Past `ends_at`" is decided by `clock_timestamp()` inside the transaction** (rule 2), never by the app's clock.
-   - The answer carries the poll as the public read shows it and the voter's choice.
+   - The answer carries the updated poll, as the public read shows it, and the voter's choice. The app writes both and
+     doesn't read again.
    - New `ErrorCode` values: `ALREADY_VOTED` and `POLL_CLOSED`. The plan checks the names against the contract's list.
 5. **Admin** (the admin surface; roles ADMIN and OPS; one admin; every change audited: who, what, when, with no
    personal data):
@@ -100,14 +105,15 @@ DROP staff open a poll, close it, and then publish the winning prize as a normal
 2. A player votes once:
    - a second vote is 409 `ALREADY_VOTED` and changes nothing;
    - a replay with the same Idempotency-Key returns the first answer;
-   - a vote after `ends_at` by the database clock is 409 `POLL_CLOSED` (a test that moves the database clock, not the
+   - a vote after `ends_at` by the database clock is 410 `POLL_CLOSED` (a test that moves the database clock, not the
      app's);
    - two concurrent first votes by the same player leave exactly one row (a test).
 3. Without the current consent the vote is 403 `CONSENT_REQUIRED`. A guest gets 401. A suspended account gets 403.
 4. Admin creates, opens and closes a poll, and every change is audited. Opening a second poll while one is OPEN is
    refused.
 5. `poll_votes` refuses UPDATE and DELETE (a test). No answer or log line names a voter's choice except that voter's own
-   private read.
+   `GET /me` and vote answer. `Me.openPollChoice` shows the caller's choice for the open poll, and null before they vote
+   or with no open poll (a test).
 6. Contract drift passes; the CHANGELOG says what the mini-app sees.
 
 ## Gates
@@ -122,7 +128,7 @@ DROP staff open a poll, close it, and then publish the winning prize as a normal
   - concurrency-clock (`ends_at` against `clock_timestamp()`, one vote under concurrency);
   - security-privacy (votes are private, admin input, rate limits).
 
-**Size:** M–L (~3–4 h + gates): a new module, a migration with three tables, four player routes and four admin routes.
+**Size:** M–L (~3–4 h + gates): a new module, a migration with three tables, two player routes, one `Me` field and four admin routes.
 **Owner decisions:** made: the vote is in ("lets have the vote"). The cache age, the counting method and the route
 names take the recommended answers under the standing approval of 27 Nov 2026: no money moves, the contract change is
 additive, no protection is removed.
