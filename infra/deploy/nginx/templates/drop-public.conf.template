@@ -126,9 +126,13 @@ server {
         include /etc/nginx/drop/proxy_api.conf;
     }
     # B34a: public and shared (the API keeps its copy 30 s); like /v1/drops, no per-address limit here: the Home
-    # reads it on every open, and carrier NAT puts many people behind one address (security review m2). The
-    # vote's path comes with B34b.
+    # reads it on every open, and carrier NAT puts many people behind one address (security review m2).
     location = /v1/polls/current { include /etc/nginx/drop/proxy_api.conf; }
+    # B34b: the vote, its exact path only (a UUID); authenticated and in the API's per-user /me/* writes bucket,
+    # so no per-address limit here either
+    location ~ "^/v1/polls/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/votes$" {
+        include /etc/nginx/drop/proxy_api.conf;
+    }
 
     location = /v1/live {
         limit_conn drop_live_sockets ${DROP_LIVE_SOCKETS_PER_ADDRESS};

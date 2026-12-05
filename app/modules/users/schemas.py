@@ -10,6 +10,7 @@ from pydantic import Field, model_validator
 
 from app.core.handles import HandleReason
 from app.modules.limits.interface import LimitsOut
+from app.modules.polls.interface import PollChoiceOut
 from app.modules.users.service import Preferences, Verification
 from app.shared.schemas import AckTrue, ApiInput, ApiModel, UtcMs
 
@@ -197,3 +198,4 @@ class MeOut(ApiModel):
     handle_changeable_at: UtcMs  # B22d: the 30-day rule (`core.handles.next_handle_change`), else now
     stats: MeStatsOut  # B22e (0.13.29)
     onboarding: MeOnboardingOut  # B22e
+    open_poll_choice: PollChoiceOut | None  # B34b (0.13.44): the caller's own vote in the current poll

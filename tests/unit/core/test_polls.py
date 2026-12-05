@@ -1,4 +1,5 @@
-"""B34: the poll rules in `app.core.polls` (spec criterion 1: percentages that add to 100; plan D3, D5)."""
+"""B34: the poll rules in `app.core.polls` (spec criterion 1: percentages that add to 100; B34a plan D3, D5;
+B34b plan D5: why a vote is refused)."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from app.core.polls import (
     is_current,
     percents,
     status_at,
+    vote_refusal,
 )
 
 T0 = 1_764_608_400_000
@@ -96,3 +98,48 @@ def test_is_current_is_an_open_poll_inside_its_times() -> None:
 def test_status_at_refuses_an_unknown_status() -> None:
     with pytest.raises(ValueError, match="status"):
         status_at("PAUSED", ends_at_ms=T0, now_ms=T0)  # type: ignore[arg-type]
+
+
+# ------------------------------------------------------------------ B34b plan D5: why a vote is refused
+TIMES = {"opens_at_ms": T0, "ends_at_ms": T0 + HOUR}
+
+
+@pytest.mark.parametrize(
+    ("status", "opened", "now", "expected"),
+    [
+        ("DRAFT", False, T0, "NOT_FOUND"),  # never shown to players
+        ("DRAFT", False, T0 - HOUR, "NOT_FOUND"),
+        ("DRAFT", False, T0 + 2 * HOUR, "NOT_FOUND"),  # a DRAFT past its end: still never shown
+        ("CLOSED", False, T0, "NOT_FOUND"),  # a DRAFT set aside without opening: never shown
+        ("CLOSED", False, T0 + 2 * HOUR, "NOT_FOUND"),
+        ("CLOSED", True, T0, "POLL_CLOSED"),  # closed early by staff
+        ("CLOSED", True, T0 - 1, "POLL_CLOSED"),  # opened ahead of its time, then closed: over
+        ("CLOSED", True, T0 + 2 * HOUR, "POLL_CLOSED"),
+        ("OPEN", True, T0 + HOUR, "POLL_CLOSED"),  # at `ends_at`: over (no job)
+        ("OPEN", True, T0 + 2 * HOUR, "POLL_CLOSED"),
+        ("OPEN", True, T0 - 1, "NOT_FOUND"),  # opened ahead of its `opens_at`: not shown yet
+        ("OPEN", True, T0 - HOUR, "NOT_FOUND"),
+        ("OPEN", True, T0, None),  # from its opening
+        ("OPEN", True, T0 + HOUR - 1, None),  # until before its end
+    ],
+)
+def test_vote_refusal(status: str, opened: bool, now: int, expected: str | None) -> None:
+    assert vote_refusal(status, opened=opened, **TIMES, now_ms=now) == expected  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("status", "opened"), [("DRAFT", True), ("OPEN", False)])
+def test_vote_refusal_refuses_a_status_that_contradicts_its_opening(status: str, opened: bool) -> None:
+    """0026's CHECKs pair a status with `opened_at`: a DRAFT never has it, an OPEN poll always does."""
+    with pytest.raises(ValueError, match="opened"):
+        vote_refusal(status, opened=opened, **TIMES, now_ms=T0)  # type: ignore[arg-type]
+
+
+def test_vote_refusal_takes_exact_ints_and_known_statuses() -> None:
+    with pytest.raises(ValueError, match="status"):
+        vote_refusal("PAUSED", opened=True, **TIMES, now_ms=T0)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        vote_refusal("OPEN", opened=True, opens_at_ms=T0, ends_at_ms=T0 + HOUR, now_ms=float(T0))  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        vote_refusal("OPEN", opened=True, opens_at_ms=True, ends_at_ms=T0 + HOUR, now_ms=T0)
+    with pytest.raises(TypeError):
+        vote_refusal("OPEN", opened=1, **TIMES, now_ms=T0)  # type: ignore[arg-type]

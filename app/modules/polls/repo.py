@@ -4,8 +4,9 @@
 Every time is the database clock: the current poll is chosen by `clock_timestamp()` read once per statement
 (a materialised CTE, so one statement never sees two clocks); an open passes its one post-lock reading
 (`:now`) to both of its checks; `guard_poll` stamps `opened_at` / `closed_at` itself. Counts are one grouped
-read per option: an index-only scan of `poll_votes (poll_id, option_id)` (plan D3). No statement here reads or
-returns a voter's id.
+read per option: an index-only scan of `poll_votes (poll_id, option_id)` (plan D3). No statement here
+returns a voter's id; B34b's vote writes the caller's own, and `open_choice` reads only the caller's own
+vote, by the primary key `(poll_id, user_id)`.
 """
 
 from __future__ import annotations
@@ -60,6 +61,31 @@ _OPEN_NOW: Final = text(
     "SELECT p.id FROM polls p WHERE p.status = 'OPEN' AND :now < p.ends_at AND p.id <> :id"
 )
 _STATEMENT_TIMEOUT: Final = text("SELECT set_config('statement_timeout', :ms, true)")
+# B34b: the vote. The poll's row read plainly (before any lock: an ended poll's votes never lock it), then
+# `FOR SHARE` (an admin's close or open takes `FOR UPDATE`, so it waits for the vote, or the vote sees it)
+_GET: Final = text(
+    "SELECT id, title, status, opens_at, ends_at, opened_at, closed_at, created_by, created_at "
+    "FROM polls WHERE id = :id"
+)
+_SHARE: Final = text(
+    "SELECT id, title, status, opens_at, ends_at, opened_at, closed_at, created_by, created_at "
+    "FROM polls WHERE id = :id FOR SHARE"
+)
+_HAS_OPTION: Final = text("SELECT 1 FROM poll_options WHERE poll_id = :poll AND id = :option")
+# `guard_poll_vote` runs first (BEFORE INSERT, before the conflict check): 55000 outside the poll's times;
+# then a second vote by the same player inserts nothing (the primary key)
+_VOTE: Final = text(
+    "INSERT INTO poll_votes (poll_id, option_id, user_id) VALUES (:poll, :option, :user) "
+    "ON CONFLICT (poll_id, user_id) DO NOTHING RETURNING option_id"
+)
+# `GET /me`'s `openPollChoice`: the caller's vote in the poll `_CURRENT` picks (one clock reading), by the
+# primary key
+_OPEN_CHOICE: Final = text(
+    "WITH c AS MATERIALIZED (SELECT clock_timestamp() AS now) "
+    "SELECT v.poll_id, v.option_id FROM polls p CROSS JOIN c "
+    "JOIN poll_votes v ON v.poll_id = p.id AND v.user_id = :user "
+    "WHERE p.status = 'OPEN' AND p.opens_at <= c.now AND c.now < p.ends_at"
+)
 
 
 async def current(conn: AsyncConnection) -> Row[Any] | None:
@@ -118,3 +144,30 @@ async def another_open(conn: AsyncConnection, poll_id: uuid.UUID, now: datetime)
 async def limit_statements(conn: AsyncConnection, timeout_ms: int) -> None:
     """Every later statement of the caller's transaction may run for `timeout_ms` at most (57014 after)."""
     await conn.execute(_STATEMENT_TIMEOUT, {"ms": str(int(timeout_ms))})
+
+
+async def get(conn: AsyncConnection, poll_id: uuid.UUID) -> Row[Any] | None:
+    """The poll's row, unlocked."""
+    return (await conn.execute(_GET, {"id": poll_id})).first()
+
+
+async def share(conn: AsyncConnection, poll_id: uuid.UUID) -> Row[Any] | None:
+    """The poll's row `FOR SHARE`, until the transaction ends."""
+    return (await conn.execute(_SHARE, {"id": poll_id})).first()
+
+
+async def has_option(conn: AsyncConnection, poll_id: uuid.UUID, option_id: uuid.UUID) -> bool:
+    return (await conn.execute(_HAS_OPTION, {"poll": poll_id, "option": option_id})).first() is not None
+
+
+async def insert_vote(
+    conn: AsyncConnection, poll_id: uuid.UUID, option_id: uuid.UUID, user_id: uuid.UUID
+) -> bool:
+    """True if the vote went in; False if this player had voted in the poll already (nothing changed)."""
+    params = {"poll": poll_id, "option": option_id, "user": user_id}
+    return (await conn.execute(_VOTE, params)).first() is not None
+
+
+async def open_choice(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any] | None:
+    """The caller's `(poll_id, option_id)` in the current poll, or None."""
+    return (await conn.execute(_OPEN_CHOICE, {"user": user_id})).first()
