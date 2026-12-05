@@ -371,7 +371,11 @@ mini-app's API answers `404` to every `/v1/admin/*` path; the admin service answ
    (160 px and 720 px WebP, https), `warranty`, `deliveryTerms`, `stock` (default 1). The texts users see take no
    phone numbers, emails, links or long digit runs (`422`). `201` carries the product's `id`: the collection's
    test script saves it as `productId`. Products are never changed or removed through the API: for a mistake,
-   add a new one. `GET {{baseUrl}}/v1/admin/products` lists them, newest first.
+   add a new one. `GET {{baseUrl}}/v1/admin/products` lists them, newest first. **A business kit** (B33): the
+   request "1b. Add a business kit (instead of 1)": `kind` `KIT` with 2–12 `items` (`{qty, name}`, qty 1–99,
+   names as a product name's), `referencePriceSantim` the whole kit's value, a category such as GAMING, BARBER,
+   CAFE, JUICE or TAILORING (the five B33 added to the list above). Its drop is made as any drop's (step 5); it
+   shows in the app's kits row (`GET /drops?kind=kit`).
 5. **Create the drop:** `POST {{baseUrl}}/v1/admin/drops` with the default terms in the collection's body
    (`GET /config` `defaultDrop`). Set `startAt` at least the server's start lead ahead (B25e: 1 minute on
    staging, render.yaml's `MIN_START_LEAD_S` on `drop-staging-admin`; 15 minutes in production and wherever it
