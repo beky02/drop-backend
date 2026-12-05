@@ -1,5 +1,54 @@
 # Contract changelog
 
+## 0.13.44 — 2026-12-05
+Patch bump (after B34a's 0.13.43). B34b (5 Dec 2026; the second half of B34, the owner's "lets have the vote"; the
+shapes drop-frontend's PM confirmed at B34a's plan gate, unchanged): **the vote, and your own choice on `GET /me`.**
+Additive: one user-facing write, one schema (`PollChoice`), one required `Me` field (as 0.13.29's `Me.stats`), two
+`ErrorCode` values and **the contract's first 410**; text in the rate-limit rule and the `polls` tag. No WS event,
+golden, flag or money change; no migration (B34a's 0026 holds the vote's database rules). F81 builds against this.
+- **`POST /polls/{pollId}/votes`** `{optionId}` (tag `polls`, Idempotency-Key, a session and the current consent):
+  one vote per player per poll, never changed. The order of the checks is `PATCH /me/preferences`' (the session:
+  401, or 403 `FORBIDDEN` for a suspended or closed account; the body and the key: 422; the consent: 403
+  `CONSENT_REQUIRED`; the rate limit: 429, the `/me/*` writes' bucket, one per user). Then a retry with the key of
+  a 201 gets the stored 201 first; then:
+  - an unknown poll, or one players never saw (not opened yet, set aside without being opened, or before its
+    `opensAt`) → 404 `NOT_FOUND`;
+  - closed by staff, or past its `endsAt` by the server's clock → **410 `POLL_CLOSED`**, whatever a shared copy of
+    `GET /polls/current` still shows (the vote decides); a repeated vote after the end is 410, not 409;
+  - an option of another poll → 422 `VALIDATION`;
+  - a second vote with another key → 409 `ALREADY_VOTED`, the first choice unchanged.
+  - **201** `{poll: Poll, choice: PollChoice}`: the poll as `GET /polls/current` shows it with the vote counted
+    (your own answer, never shared), and your choice. Write both into your cache: no re-read of the poll or of
+    `GET /me`. A replay returns the stored 201 (its totals as they were then); the key with another option or on
+    another poll is 422. 503 + `Retry-After` (`KeyBusy`) while a request with the key is in progress or the server
+    is briefly busy: nothing changed, retry with the key.
+- **`PollChoice`** `{pollId, optionId}`: your own vote, only ever sent to you.
+- **`Me.openPollChoice`** (required, `PollChoice | null`): your vote in the poll `GET /polls/current` shows now
+  (opened, from its `opensAt` until before its `endsAt` by the server's clock), else null: not voted in it, or no
+  poll current (none open, ended, closed). A shared copy of the poll read may show a poll up to 30 s after its end
+  while this is already null; a vote then answers 410.
+- **`ErrorCode`** gains `ALREADY_VOTED` (409) and `POLL_CLOSED` (410), at the end of the list.
+- **Privacy:** no answer says who voted for what but the voter's own vote answer and `GET /me`; votes aren't logged
+  or audited per voter. The public read and the admin results stay totals only.
+- **Rate limits (info):** "`/me/*` writes" now reads "`/me/*` writes and the poll vote (… one bucket per user)".
+- **Frontend (F81):** the Home's vote section. A guest's tap opens sign-in first (401); without the current consent,
+  the rules screen (403 `CONSENT_REQUIRED`); on 201 write `poll` over the cached `GET /polls/current` and `choice`
+  into `Me.openPollChoice`; on 409 show the choice from `Me.openPollChoice` (read `GET /me` if your copy is null);
+  on 410 drop the section (read the poll again with the Home's lists). **Sync 0.13.44 is not types-only:**
+  - one new user-facing write (tag `polls`): an area with an alias (e.g. `pollVote`) and its errors `{401:
+    [UNAUTHENTICATED], 403: [CONSENT_REQUIRED, FORBIDDEN], 404: [NOT_FOUND], 409: [ALREADY_VOTED], 410:
+    [POLL_CLOSED], 422: [VALIDATION], 429: [RATE_LIMITED], 503: [INTERNAL]}`; a handler (201 `{poll, choice}`, one
+    vote per user, the stored 201 on a replay); the scenarios for those 9 codes, `pollVote:NETWORK` and
+    `pollVote:LOST` (a write with an Idempotency-Key);
+  - `contract.test.ts`: user-facing operations +1 (42 → 43 after 0.13.43's sync), coded scenarios +9 (231 → 240),
+    LOST scenarios 16 → 17, and the writes-with-a-key list gains the vote;
+  - **410 is a status the contract never used before**: the error-status types already take any non-2xx, but check
+    anything that lists statuses by hand;
+  - `ERROR_CODES` gains `ALREADY_VOTED` and `POLL_CLOSED` (the equality check against the enum);
+  - every `Me` fixture and mock gains `openPollChoice` (null by default; the mock vote sets it);
+  - generated types gain the path, `PollChoice` and `Me.openPollChoice`; marks unchanged.
+  **Deploy:** the vote answers on staging only after the owner's redeploy with B34a's 0026 and this server.
+
 ## 0.13.43 — 2026-12-05
 Patch bump (after B28b's 0.13.42). B34a (5 Dec 2026; the V3 Home's "You pick the next prize", the owner's "lets have
 the vote"; shapes sent to drop-frontend's PM at the plan gate): **the current poll, a shared public read, and the
