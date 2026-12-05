@@ -331,9 +331,9 @@ def test_image_hosts_setting_is_bounded() -> None:
 
 
 def test_production_requires_image_hosts(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tests.unit.test_shared_basics import _production_env
+    from tests._settings import production_env
 
-    _production_env(monkeypatch)
+    production_env(monkeypatch)
     assert Settings(_env_file=None).image_host_allowlist == frozenset({"cdn.drop.et"})
     monkeypatch.setenv("PRODUCT_IMAGE_HOSTS", "")
     with pytest.raises(ValidationError, match="PRODUCT_IMAGE_HOSTS must list"):
@@ -361,6 +361,9 @@ def test_the_postman_collection_matches_the_contract_and_holds_no_secret() -> No
     product = json.loads(items["1. Add a product"]["body"]["raw"])
     product["images"] = [IMG]  # the example's placeholder host
     AdminProductCreateIn.model_validate(product)
+    kit = json.loads(items["1b. Add a business kit (instead of 1)"]["body"]["raw"])  # B33
+    kit["images"] = [IMG]
+    assert AdminProductCreateIn.model_validate(kit).kind == "KIT"
     drop = json.loads(items["2. Create a drop (DRAFT)"]["body"]["raw"])
     assert set(drop) == set(SCHEMAS["AdminDropCreate"]["properties"])
     assert {h["key"] for h in items["2. Create a drop (DRAFT)"]["header"]} >= {"Idempotency-Key"}

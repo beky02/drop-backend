@@ -5,7 +5,7 @@ for everyone: no session, nothing personal, no time. Import `app.modules.client_
 
 - **Values:** the process's settings (`app/shared/config.py`, the B18 block: consent version and links, support,
   hosts, `minAppBuild`, the OTP numbers B16 enforces, the bid ceiling and ping interval B21 enforces, the default
-  drop terms) and two feature flags (`TOPUP_ENABLED`, `PAID_BIDDING_ENABLED`) through the flags' 5 s cache.
+  drop terms, B33's `display`: `LAUNCH_MODE` and `MIN_PLAYERS_TO_SHOW`, false and 50 by default) and two feature flags (`TOPUP_ENABLED`, `PAID_BIDDING_ENABLED`) through the flags' 5 s cache.
   `flags.saferPlay` is the `SAFER_PLAY_ENABLED` setting (G2: only this route reads it until B20). `handle` and
   `claimName` are `core.text_rules` (B16c and B23 enforce them). Where `otpLogin`, `telebirrLogin` and
   `money.demo` come from: `service.py`.

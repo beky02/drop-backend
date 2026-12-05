@@ -110,6 +110,55 @@
       }
     },
     {
+      "name": "1b. Add a business kit (instead of 1)",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 201) { pm.collectionVariables.set('productId', pm.response.json().id); }"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}",
+            "description": "A fresh UUID per send; to retry the same request, put the first try's UUID here"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Game zone kit\",\n  \"condition\": \"NEW\",\n  \"category\": \"GAMING\",\n  \"kind\": \"KIT\",\n  \"items\": [\n    {\n      \"qty\": 2,\n      \"name\": \"55-inch TV\"\n    },\n    {\n      \"qty\": 2,\n      \"name\": \"PS5 console\"\n    },\n    {\n      \"qty\": 4,\n      \"name\": \"Controller\"\n    }\n  ],\n  \"costSantim\": 9000000,\n  \"referencePriceSantim\": 12000000,\n  \"referenceSource\": \"Avg of 3 Addis retailers, the whole kit\",\n  \"images\": [\n    \"https://<an image host>/game-zone-kit.webp\"\n  ],\n  \"deliveryTerms\": \"Delivered and set up in Addis Ababa within 7 days\",\n  \"stock\": 1\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/v1/admin/products",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "admin",
+            "products"
+          ]
+        },
+        "description": "B33: a business kit (kind KIT, 2-12 items, qty 1-99 each; referencePriceSantim is the whole kit's value). Its drop is made with step 2 as any drop's: one winner gets the whole kit."
+      }
+    },
+    {
       "name": "List products",
       "request": {
         "method": "GET",
