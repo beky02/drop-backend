@@ -14,7 +14,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from starlette.types import Message, Receive, Scope, Send
@@ -330,6 +330,34 @@ async def test_query_string_is_part_of_the_key() -> None:
     assert (await _get(cache, "/v1/drops", query=b"status=upcoming")).json() == {"n": 2}
     assert (await _get(cache, "/v1/drops")).json() == {"n": 3}  # no query: its own key
     assert route.calls == 3 and len(cache) == 3
+
+
+async def test_kind_is_part_of_the_key() -> None:
+    """B33 criterion 2g: a kit page, a product page and an every-drop page are three answers, never one."""
+    route, clock = Route(), Clock()
+    cache = _cache(route, clock)
+    every = await _get(cache, "/v1/drops", query=b"status=upcoming")
+    kits = await _get(cache, "/v1/drops", query=b"status=upcoming&kind=kit")
+    products = await _get(cache, "/v1/drops", query=b"kind=product&status=upcoming")
+    assert (every.json(), kits.json(), products.json()) == ({"n": 1}, {"n": 2}, {"n": 3})
+    assert (await _get(cache, "/v1/drops", query=b"kind=kit&status=upcoming")).json() == {"n": 2}
+    assert route.calls == 3 and len(cache) == 3
+
+
+async def test_a_replay_carries_the_server_time_of_its_own_send() -> None:
+    """B33 (0.13.41, the server-time rule): the API's header middleware stands outside the cache, as
+    `app/entrypoints/api.py` stacks them, so a replay's `X-Server-Time` is stamped when it goes out, never the
+    first answer's. The middleware's clock is the test's (moved by hand: B13a)."""
+    from app.entrypoints.api import ResponseHeadersMiddleware
+
+    route, clock, stamp = Route(), Clock(), [1_000_000]
+    outer = ResponseHeadersMiddleware(_cache(route, clock), now_ms=lambda: stamp[0])
+    first = await _get(cast(SharedReadCache, outer))
+    stamp[0] += 4_000  # four seconds later, within the copy's N (10 s)
+    clock.set(clock.t + 4)
+    again = await _get(cast(SharedReadCache, outer))
+    assert route.calls == 1 and b"age" in again.headers  # served from the copy
+    assert (first.headers[b"x-server-time"], again.headers[b"x-server-time"]) == (b"1000000", b"1004000")
 
 
 async def test_headers_are_copied_before_they_are_sent_on() -> None:
@@ -724,7 +752,9 @@ async def test_null_personal_fields_are_kept() -> None:
     [
         ("/v1/drops", b"status=live", True),
         ("/v1/drops", b"status=live&cursor=abc", True),
+        ("/v1/drops", b"status=upcoming&kind=kit&cursor=abc", True),  # B33: the list's own parameter
         ("/v1/drops", b"status=live&x=1", False),
+        ("/v1/winners", b"kind=kit", False),  # only the drop list reads `kind`
         ("/v1/drops", b"status=live&status=upcoming", True),
         ("/v1/winners", b"q=phone&cursor=abc", True),
         ("/v1/winners", b"status=live", False),

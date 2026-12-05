@@ -1,5 +1,6 @@
 """B29 admin products: create (roles, idempotency, validation before the database, the image-host allowlist,
-the audit row), list, and a drop made and published from a product the route added."""
+the audit row), list, and a drop made and published from a product the route added. B33: a business kit
+(criterion 2: `kind`, `items`, the audit line's kind and item count, the 422s)."""
 
 from __future__ import annotations
 
@@ -99,12 +100,15 @@ async def test_create_201_audited_and_listed(api: ApiRig) -> None:
     data = json.loads(data) if isinstance(data, str) else data
     assert data == {
         "category": "PHONE",
+        "kind": "PRODUCT",
         "condition": "NEW",
         "costSantim": 3_300_000,
         "referencePriceSantim": 3_500_000,
         "stock": 2,
         "imageCount": 2,
-    }  # fmt: skip  -- no name, no text (plan §1)
+        "itemCount": 0,
+    }  # fmt: skip  -- no name, no text (plan §1; B33: the kind and the item count, never an item's name)
+    assert (product["kind"], product["items"]) == ("PRODUCT", [])
     listed = await api.client.get(PATH, headers=api.admin_headers("FINANCE"))
     assert listed.status_code == 200 and listed.json() == [product]
 
@@ -179,6 +183,13 @@ async def test_missing_key(api: ApiRig) -> None:
         {"name": "Call 0911 223 344"},
         {"stock": -1},
         {"referenceEvidence": {}},
+        # B33 (criterion 2c): 0025's CHECKs would refuse these too; the API refuses first
+        {"kind": "KIT", "items": [{"qty": 2, "name": "PS5 console"}]},
+        {"items": [{"qty": 2, "name": "PS5 console"}, {"qty": 1, "name": "TV"}]},  # a PRODUCT with items
+        {"kind": "KIT", "items": [{"qty": 100, "name": "TV"}, {"qty": 1, "name": "PS5"}]},
+        {"kind": "KIT", "items": [{"qty": 1, "name": "TV", "x": 1}, {"qty": 1, "name": "PS5"}]},
+        {"kind": "KIT", "items": [{"qty": 1, "name": "Call 0911 223 344"}, {"qty": 1, "name": "PS5"}]},
+        {"category": "gaming"},
     ],
 )
 async def test_invalid_bodies_store_nothing(api: ApiRig, overrides: dict[str, Any]) -> None:
@@ -242,3 +253,94 @@ async def test_product_from_the_route_makes_a_drop(api: ApiRig) -> None:
     assert public["specs"] == {"Storage": "128 GB", "Colour": "Black"} and public["category"] == "PHONE"
     assert public["imageSmall"] == _body()["imageSmall"] and "deliveryTerms" not in public
     assert "costSantim" not in public and "stock" not in public  # admin only
+
+
+# ------------------------------------------------------------------ B33: business kits
+GAME_ZONE = [
+    {"qty": 2, "name": "55-inch TV"},
+    {"qty": 2, "name": "PS5 console"},
+    {"qty": 4, "name": "Controller"},
+]
+
+
+def _kit(**overrides: Any) -> dict[str, Any]:
+    kit: dict[str, Any] = {
+        "name": "Game zone kit",
+        "specs": {},
+        "category": "GAMING",
+        "kind": "KIT",
+        "items": GAME_ZONE,
+        "costSantim": 9_000_000,
+        "referencePriceSantim": 12_000_000,
+    }
+    return _body(**(kit | overrides))
+
+
+async def test_create_kit(api: ApiRig) -> None:
+    """Criterion 2: a kit is stored and answered with its kind and items, in order; the audit line counts the
+    items and names none of them; a replay answers the same kit."""
+    key = uuid.uuid4()
+    resp = await _create(api, _kit(), key)
+    assert resp.status_code == 201, resp.text
+    kit = resp.json()
+    assert (kit["kind"], kit["items"], kit["category"]) == ("KIT", GAME_ZONE, "GAMING")
+    assert kit["referencePriceSantim"] == 12_000_000  # the whole kit's value
+    assert (await _create(api, _kit(), key)).json() == kit
+    async with snapshot(api.engine) as conn:
+        row = (
+            await conn.execute(text("SELECT kind, items FROM products WHERE id = :id"), {"id": kit["id"]})
+        ).one()
+        (data,) = (await conn.execute(text("SELECT data FROM audit_log"))).one()
+    assert (
+        row.kind == "KIT"
+        and (json.loads(row.items) if isinstance(row.items, str) else row.items) == GAME_ZONE
+    )
+    data = json.loads(data) if isinstance(data, str) else data
+    assert (data["kind"], data["itemCount"], data["category"]) == ("KIT", 3, "GAMING")
+    assert not any(str(i["name"]) in json.dumps(data) for i in GAME_ZONE)  # no text in the permanent log
+    listed = (await api.client.get(PATH, headers=api.admin_headers())).json()
+    assert listed == [kit]
+
+
+async def test_kit_422s_name_the_items(api: ApiRig) -> None:
+    for body in (_kit(items=GAME_ZONE[:1]), _body(items=GAME_ZONE)):
+        resp = await _create(api, body)
+        assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION"), resp.text
+        assert [e["loc"] for e in resp.json()["errors"]] == [["body", "items"]]
+    assert await _counts(api) == (0, 0, 0)
+
+
+async def test_a_kit_makes_a_drop(api: ApiRig) -> None:
+    """Admin drop create is unchanged: a kit's drop is made, published and read as any drop."""
+    kit = (await _create(api, _kit())).json()
+    created = await api.client.post(
+        "/v1/admin/drops", json=await api.drop_body(uuid.UUID(kit["id"])), headers=api.admin_headers()
+    )
+    assert created.status_code == 201, created.text
+    assert (created.json()["product"]["kind"], created.json()["product"]["items"]) == ("KIT", GAME_ZONE)
+    await api.publish(created.json()["id"])
+    public = (await api.client.get(f"/v1/drops/{created.json()['id']}")).json()
+    assert (public["product"]["kind"], public["product"]["items"]) == ("KIT", GAME_ZONE)
+
+
+async def test_a_replay_stored_before_b33_answers_as_0_13_41(api: ApiRig) -> None:
+    """Contract-keeper MINOR 1: a key stored by 0.13.40 (its body has no `kind` / `items`, its hash leaves the
+    defaults out) replays after the deploy as a 0.13.41 `AdminProduct` of a PRODUCT, never creating twice."""
+    from app.modules.admin.products_router import hashed_body
+    from app.modules.admin.schemas import AdminProductCreateIn
+    from app.shared.db import tx
+    from app.shared.idempotency import request_hash, store
+
+    key = uuid.uuid4()
+    first = (await _create(api, _body(), key)).json()
+    old_body = {k: v for k, v in first.items() if k not in ("kind", "items")}  # as 0.13.40 stored it
+    req_hash = request_hash(
+        "POST", "/admin/products", hashed_body(AdminProductCreateIn.model_validate(_body()))
+    )
+    other_key = uuid.uuid4()
+    async with tx(api.engine) as conn:
+        await store(conn, DEV_ADMIN_ID, str(other_key), req_hash, 201, old_body, scope="admin")
+    before = await _counts(api)
+    again = await _create(api, _body(), other_key)
+    assert (again.status_code, again.json()) == (201, first)  # kind PRODUCT, items []
+    assert (await _counts(api))[0] == before[0]  # no second product

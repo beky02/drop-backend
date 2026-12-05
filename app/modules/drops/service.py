@@ -50,12 +50,15 @@ from app.core.schedule import (
     validate_stored_kinds,
 )
 from app.modules.drops import repo
+from app.modules.drops.products import KitItem, ProductKind, kit_items
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
 from app.shared.outbox import DROPS_TOPIC, enqueue
 from app.shared.redaction import public_text_problem
 
 Bucket = Literal["live", "upcoming", "results"]
+KindFilter = Literal["product", "kit"]  # B33: `GET /drops` `kind`
+_KINDS: Final[dict[str, ProductKind]] = {"product": "PRODUCT", "kit": "KIT"}
 BUCKETS: Final[dict[str, tuple[tuple[str, ...], bool]]] = {  # statuses, descending
     "live": (("LIVE", "PAUSED"), False),
     "upcoming": (("SCHEDULED",), False),
@@ -82,9 +85,11 @@ class ProductView:
     retailer_reference: str | None
     delivery_terms: str | None
     cost_santim: Santim
-    category: str  # B19a: PHONE | TV | APPLIANCE | AIRTIME | OTHER (0015's CHECK)
+    category: str  # B19a, B33: `products.CATEGORIES` (0025's CHECK)
     image_small: str | None  # B19a: request 012's sizes (https, admin-given)
     image_medium: str | None
+    kind: ProductKind  # B33 (0025): a KIT has 2–12 `items`, a PRODUCT none
+    items: tuple[KitItem, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +200,8 @@ def _view(row: Any) -> DropView:
         category=row.p_category,
         image_small=row.p_image_small,
         image_medium=row.p_image_medium,
+        kind=row.p_kind,
+        items=kit_items(row.p_items),
     )
     return DropView(
         id=row.id,
@@ -229,14 +236,21 @@ def _validation(detail: str, *errors: tuple[Sequence[str | int], str, str]) -> P
 
 
 # ------------------------------------------------------------------ public reads
-def encode_cursor(bucket: str, view: DropView) -> str:
-    raw = json.dumps({"b": bucket, "s": to_ms(view.start_at), "i": str(view.id)}, separators=(",", ":"))
+def encode_cursor(bucket: str, view: DropView, kind: KindFilter | None = None) -> str:
+    """The next page's cursor: the bucket, the last drop's start and id, and (B33) the `kind` filter when one
+    was given. A page without `kind` writes no `k`, as every cursor before B33 did, so those keep paging."""
+    data: dict[str, Any] = {"b": bucket, "s": to_ms(view.start_at), "i": str(view.id)}
+    if kind is not None:
+        data["k"] = kind
+    raw = json.dumps(data, separators=(",", ":"))
     return base64.urlsafe_b64encode(raw.encode()).rstrip(b"=").decode("ascii")
 
 
-def decode_cursor(bucket: str, cursor: str) -> tuple[datetime, uuid.UUID]:
+def decode_cursor(bucket: str, cursor: str, kind: KindFilter | None = None) -> tuple[datetime, uuid.UUID]:
+    """422 `VALIDATION` for a malformed cursor, or one from another bucket or (B33) another `kind`: its `k`
+    must be this request's `kind`, absent when there is none."""
     bad = _validation(
-        "cursor is malformed or from another status", (("query", "cursor"), "bad cursor", "cursor")
+        "cursor is malformed or from another status or kind", (("query", "cursor"), "bad cursor", "cursor")
     )
     if len(cursor) > CURSOR_MAX_LEN:
         raise bad
@@ -244,6 +258,8 @@ def decode_cursor(bucket: str, cursor: str) -> tuple[datetime, uuid.UUID]:
         data = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
         if not isinstance(data, dict) or data.get("b") != bucket or type(data.get("s")) is not int:
             raise ValueError("cursor fields")
+        if data.get("k") != kind:
+            raise ValueError("cursor from another kind")
         if not 0 <= data["s"] <= _CURSOR_MS_MAX:  # security review L2: no OverflowError → 500
             raise ValueError("cursor time out of range")
         return from_ms(data["s"]), uuid.UUID(str(data["i"]))
@@ -252,13 +268,21 @@ def decode_cursor(bucket: str, cursor: str) -> tuple[datetime, uuid.UUID]:
 
 
 async def list_public(
-    conn: AsyncConnection, bucket: Bucket, cursor: str | None
+    conn: AsyncConnection, bucket: Bucket, cursor: str | None, kind: KindFilter | None = None
 ) -> tuple[list[DropView], str | None]:
+    """A page of `bucket`; with `kind` (B33) only drops whose product is of that kind."""
     statuses, descending = BUCKETS[bucket]
-    after = None if cursor is None else decode_cursor(bucket, cursor)
-    rows = await repo.list_public(conn, statuses, descending=descending, after=after, limit=PAGE_SIZE + 1)
+    after = None if cursor is None else decode_cursor(bucket, cursor, kind)
+    rows = await repo.list_public(
+        conn,
+        statuses,
+        descending=descending,
+        after=after,
+        limit=PAGE_SIZE + 1,
+        kind=None if kind is None else _KINDS[kind],
+    )
     views = [_view(r) for r in rows[:PAGE_SIZE]]
-    next_cursor = encode_cursor(bucket, views[-1]) if len(rows) > PAGE_SIZE else None
+    next_cursor = encode_cursor(bucket, views[-1], kind) if len(rows) > PAGE_SIZE else None
     return views, next_cursor
 
 

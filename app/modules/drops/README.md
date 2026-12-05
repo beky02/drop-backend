@@ -1,12 +1,12 @@
 # modules/drops
 
 Owns `drops` and `products`. Public drop list and detail, share links, admin create (guardrails) and publish,
-and the drop locks join/leave take. **Task:** B05, B19a (codes and the catalogue), B16e (one read) · **Status:** done. Import
+and the drop locks join/leave take. **Task:** B05, B19a (codes and the catalogue), B16e (one read), B33 (kits, the kind filter, every summary's max spend) · **Status:** done. Import
 `app.modules.drops.interface` only.
 
 | Route | What |
 |---|---|
-| `GET /drops?status=live\|upcoming\|results&cursor=` | Pages of 20 (keyset on `start_at, id`; opaque cursor tied to the status). live = LIVE, PAUSED; upcoming = SCHEDULED (soonest first); results = every final status, POSTPONED included since B07 (newest first). Optional bearer → `isRegistered`; a bad token → 401. |
+| `GET /drops?status=live\|upcoming\|results&kind=product\|kit&cursor=` | Pages of 20 (keyset on `start_at, id`; opaque cursor tied to the status and, B33, the `kind` when one is given: `k` in the cursor, absent without `kind`, so pre-B33 cursors keep paging). live = LIVE, PAUSED; upcoming = SCHEDULED (soonest first); results = every final status, POSTPONED included since B07 (newest first). B33: `kind` keeps the drops whose product is a PRODUCT or a KIT (eight fixed statements, `repo._LIST`; the same `drops_status_start_at_idx` serves them, `products` joined by its key); without it every drop. Every item carries `maxSpendSantim`. Optional bearer → `isRegistered`; a bad token → 401. |
 | `GET /drops/by-code/{code}` | B19a: as `GET /drops/{dropId}`, found by the drop's code (`core.drop_codes.parse`: any case, with or without `DR-`, O → 0, I/L → 1). A DRAFT's code, an unknown one and anything that isn't a code → 404 (never 422). Declared before every `/drops/{dropId}/…` route: `share` is a code (DR-SHARE). |
 | `GET /drops/{dropId}` | `DropDetail`: product, ladder, phases (B26b: each with its `kind`, `DropView.phase_kinds`; null only for a drop of 6–8 phases made before B26c), `maxDurationS` always null (B26c), `maxSpendSantim` (`core.fees.max_spend`), `registrationOpensAt`, `registrationClosesAt` (= start). DRAFT and unknown → 404. |
 | `GET /drops/{dropId}/share` | `{url, text}`: `SHARE_URL_TEMPLATE` with the drop's code (`{code}`; a template with `{drop_id}` refuses to start). B23e: the share page, `https://<SHARE_HOST>/d/<code>` (exactly that in staging and production; served by `modules/public_log`, which sends people on to `/drop?code=`); text in the user's locale (am, en; `om` → en for now). The copy is a draft for the M6 review. |
@@ -21,6 +21,14 @@ the database on insert (`drop_code()`, so the admin create's DRAFT has it at onc
 `image_medium` (https, nullable; request 012's 160 px / 720 px), served as `category`, `imageSmall`,
 `imageMedium` (left out when null) on `Product` and `DropSummary.product`, with `referencePriceSantim` on the
 summary too.
+
+**B33 (migration 0025, contract 0.13.41):** products carry `kind` (PRODUCT, or KIT: a business kit won whole) and
+`items` (jsonb `[{qty, name}]`: `[]` for a PRODUCT, 2–12 for a KIT, qty 1–99, a name as a product name's; 0025's
+CHECKs and the admin schema), served on `Product` and `DropSummary.product` (`ProductView.kind` / `items`); five
+more categories (GAMING, BARBER, CAFE, JUICE, TAILORING: `products.CATEGORIES`, one list for the admin schema and
+the tests). `DropSummary.maxSpendSantim` (`DropView.max_spend_santim` = `core.fees.max_spend`: the entry fee + the
+ladder, the cap the bid path enforces through `core.fees.next_fee`'s NO_BIDS_LEFT) on every summary, the detail
+included.
 
 **Catalogue (B29, `products.py`):** `create_product` (the image hosts against `PRODUCT_IMAGE_HOSTS` → 422
 `product.image_host`, then the insert, `reference_evidence` `{}`) and `list_products` (the 500 newest, newest first,

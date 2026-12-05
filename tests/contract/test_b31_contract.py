@@ -99,7 +99,9 @@ def test_a_drop_change_ends_the_drop_copies(contract: dict[str, Any]) -> None:
     assert "within about a second of the change" in sentence
     deaf = "can't hear these changes (its event channel down or behind) a copy may still be up to N seconds"
     assert deaf in sentence
-    assert "a cache outside the server may serve one for up to N seconds" in sentence
+    # B33 (0.13.41, contract-keeper MINOR 3): no shared cache stands in front of the API: none named here
+    assert "a cache outside the server may serve one" not in sentence
+    assert "no shared cache stands in front of the API today" in rule
     # what no change ends (contract-keeper MINOR 2): live state, time, and the writes with no `drops` row
     assert (
         "Counts, a LIVE drop's `deadlineAt`, a `joinOpen` that turns with time (at `registrationOpensAt`, at "
@@ -150,8 +152,12 @@ def test_is_registered_points_to_my_drops(contract: dict[str, Any]) -> None:
 
 
 def test_the_server_time_rule_names_the_shared_reads(contract: dict[str, Any]) -> None:
+    """B33 (0.13.41, drop-frontend's ask): `/config` stays excluded (the browser may reuse it); a shared
+    read's answer may be used, its header stamped as it goes out, replays included."""
     text = _flat(contract["info"]["description"])
-    assert "**Never take the offset from `GET /config`, nor from a shared read's anonymous answer**" in text
+    assert "**Never take the offset from `GET /config`**" in text
+    assert "nor from a shared read's anonymous answer" not in text
+    assert "also when the API replays it from its own copy" in text and "so it may be used" in text
 
 
 # Security MINOR 2, contract-keeper NIT 7: the only personal fields a shared read's 200 may hold are the ones

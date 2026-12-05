@@ -76,9 +76,9 @@ def test_caps_must_widen() -> None:
 
 @pytest.mark.parametrize("env", ["staging", "production"])
 def test_deployed_needs_a_real_hash_key(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
-    from tests.unit.test_client_config import _deployed
+    from tests._settings import deployed
 
-    _deployed(monkeypatch, env)
+    deployed(monkeypatch, env)
     Settings(_env_file=None)  # the helper sets a real one
     for value in ("", "dev-only-auth-hash-secret", "short"):
         with monkeypatch.context() as m:
@@ -123,12 +123,12 @@ AFRO: dict[str, Any] = {
 }
 
 
-def _deployed(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
+def deployed(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
     """A full staging or production environment (production's AfroMessage lines included)."""
-    from tests.unit.test_shared_basics import _deploy_as, _production_env
+    from tests._settings import deploy_as, production_env
 
-    _production_env(monkeypatch)
-    _deploy_as(monkeypatch, env)
+    production_env(monkeypatch)
+    deploy_as(monkeypatch, env)
 
 
 def test_the_sink_needs_no_afromessage_setting() -> None:
@@ -217,7 +217,7 @@ def test_the_token_never_goes_in_the_clear(url: str) -> None:
 )
 def test_a_deployment_sends_only_to_afromessage(monkeypatch: pytest.MonkeyPatch, env: str, url: str) -> None:
     """Review m3: a hosted mock would collect every code while the phone login is served (B16's MAJOR 2)."""
-    _deployed(monkeypatch, env)
+    deployed(monkeypatch, env)
     assert Settings(_env_file=None).sms_mode == "afromessage"
     monkeypatch.setenv("AFROMESSAGE_BASE_URL", "https://api.afromessage.com/")
     assert Settings(_env_file=None).afromessage_base_url == "https://api.afromessage.com/"
@@ -229,7 +229,7 @@ def test_a_deployment_sends_only_to_afromessage(monkeypatch: pytest.MonkeyPatch,
 
 
 def test_production_needs_afromessage_and_a_sender_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    _deployed(monkeypatch, "production")
+    deployed(monkeypatch, "production")
     s = Settings(_env_file=None)
     assert s.afromessage_sender == "DROP" and s.otp_login_served is True
     for default in ("", "AfroMessage", "afromessage"):  # AfroMessage's default sender: beta tests only
@@ -247,7 +247,7 @@ def test_production_needs_afromessage_and_a_sender_name(monkeypatch: pytest.Monk
 @pytest.mark.parametrize("sender", ["", "AfroMessage"])
 def test_staging_may_use_the_beta_sender(monkeypatch: pytest.MonkeyPatch, sender: str) -> None:
     """The owner's test setting (30 Nov 2026): `AFROMESSAGE_SENDER=AfroMessage` (or empty) off production."""
-    _deployed(monkeypatch, "staging")
+    deployed(monkeypatch, "staging")
     monkeypatch.setenv("AFROMESSAGE_SENDER", sender)
     s = Settings(_env_file=None)
     assert s.afromessage_sender == sender and s.otp_login_served is True

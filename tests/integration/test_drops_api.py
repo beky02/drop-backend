@@ -516,6 +516,8 @@ async def test_catalogue_fields_in_list_and_detail(api: ApiRig) -> None:
         "imageSmall": small,
         "imageMedium": medium,
         "category": "TV",
+        "kind": "PRODUCT",  # B33 (0.13.41): every product made without one
+        "items": [],
         "referencePriceSantim": 3_960_000,
     }
     detail = (await api.client.get(f"/v1/drops/{drop}")).json()["product"]

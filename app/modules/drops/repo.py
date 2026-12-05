@@ -24,7 +24,7 @@ _COLS: Final = (
     "p.condition AS p_condition, p.warranty AS p_warranty, p.reference_price_santim AS p_reference_price, "
     "p.reference_source AS p_reference_source, p.retailer_reference AS p_retailer_reference, "
     "p.delivery_terms AS p_delivery_terms, p.cost_santim AS p_cost, p.category AS p_category, "
-    "p.image_small AS p_image_small, p.image_medium AS p_image_medium"
+    "p.image_small AS p_image_small, p.image_medium AS p_image_medium, p.kind AS p_kind, p.items AS p_items"
 )
 _FROM: Final = " FROM drops d JOIN products p ON p.id = d.product_id "
 _PUBLIC: Final = "d.status <> 'DRAFT' AND cardinality(p.images) > 0"
@@ -35,23 +35,26 @@ _GET_PUBLIC_BY_CODE: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.code = :code AN
 _GET_ANY: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id")
 # publish: the drop FOR UPDATE (rule 3) and its product FOR SHARE, so the image checked can't vanish mid-tx
 _LOCK_UPDATE: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id FOR UPDATE OF d FOR SHARE OF p")
-_LIST: Final = {
-    ("asc", False): text(
-        f"SELECT {_COLS}{_FROM}WHERE d.status = ANY(:statuses) AND {_PUBLIC} "
-        "ORDER BY d.start_at, d.id LIMIT :limit"
-    ),
-    ("asc", True): text(
-        f"SELECT {_COLS}{_FROM}WHERE d.status = ANY(:statuses) AND {_PUBLIC} "
-        "AND (d.start_at, d.id) > (:after_start, :after_id) ORDER BY d.start_at, d.id LIMIT :limit"
-    ),
-    ("desc", False): text(
-        f"SELECT {_COLS}{_FROM}WHERE d.status = ANY(:statuses) AND {_PUBLIC} "
-        "ORDER BY d.start_at DESC, d.id DESC LIMIT :limit"
-    ),
-    ("desc", True): text(
-        f"SELECT {_COLS}{_FROM}WHERE d.status = ANY(:statuses) AND {_PUBLIC} "
+# B33: `kind` (`products.kind`) narrows a page; the order and the keyset are the same, served by
+# `drops_status_start_at_idx` with the product joined by its key (plan D7). Eight fixed statements: order ×
+# cursor × kind.
+_LIST_WHERE: Final = f"SELECT {_COLS}{_FROM}WHERE d.status = ANY(:statuses) AND {_PUBLIC} "
+_LIST_KIND: Final = "AND p.kind = :kind "
+_LIST_ORDER: Final = {
+    ("asc", False): "ORDER BY d.start_at, d.id LIMIT :limit",
+    (
+        "asc",
+        True,
+    ): "AND (d.start_at, d.id) > (:after_start, :after_id) ORDER BY d.start_at, d.id LIMIT :limit",
+    ("desc", False): "ORDER BY d.start_at DESC, d.id DESC LIMIT :limit",
+    ("desc", True): (
         "AND (d.start_at, d.id) < (:after_start, :after_id) ORDER BY d.start_at DESC, d.id DESC LIMIT :limit"
     ),
+}
+_LIST: Final = {
+    (order, after, kind): text(_LIST_WHERE + (_LIST_KIND if kind else "") + tail)
+    for (order, after), tail in _LIST_ORDER.items()
+    for kind in (False, True)
 }
 _ADMIN_LIST: Final = text(f"SELECT {_COLS}{_FROM}ORDER BY d.start_at DESC, d.id DESC")
 
@@ -100,15 +103,16 @@ _PRODUCT: Final = text("SELECT id, images FROM products WHERE id = :id FOR SHARE
 _PRODUCT_COLS: Final = (
     "p.id, p.name, p.specs, p.condition, p.category, p.cost_santim, p.reference_price_santim, "
     "p.reference_source, p.retailer_reference, p.images, p.image_small, p.image_medium, p.warranty, "
-    "p.delivery_terms, p.stock, p.created_at, "
+    "p.delivery_terms, p.stock, p.created_at, p.kind, p.items, "
     "(SELECT count(*) FROM drops d WHERE d.product_id = p.id) AS drop_count"
 )
 _INSERT_PRODUCT: Final = text(
-    "INSERT INTO products (id, name, specs, condition, category, cost_santim, reference_price_santim, "
-    "reference_evidence, reference_source, retailer_reference, images, image_small, image_medium, warranty, "
-    "delivery_terms, stock) VALUES (:id, :name, CAST(:specs AS jsonb), :condition, :category, :cost, "
-    "CAST(:reference_price AS bigint), '{}'::jsonb, :reference_source, :retailer_reference, "
-    "CAST(:images AS text[]), :image_small, :image_medium, :warranty, :delivery_terms, :stock)"
+    "INSERT INTO products (id, name, specs, condition, category, kind, items, cost_santim, "
+    "reference_price_santim, reference_evidence, reference_source, retailer_reference, images, image_small, "
+    "image_medium, warranty, delivery_terms, stock) VALUES (:id, :name, CAST(:specs AS jsonb), :condition, "
+    ":category, :kind, CAST(:items AS jsonb), :cost, CAST(:reference_price AS bigint), '{}'::jsonb, "
+    ":reference_source, :retailer_reference, CAST(:images AS text[]), :image_small, :image_medium, "
+    ":warranty, :delivery_terms, :stock)"
 )
 _PRODUCTS_FROM: Final = " FROM products p "
 _GET_PRODUCT: Final = text(f"SELECT {_PRODUCT_COLS}{_PRODUCTS_FROM}WHERE p.id = :id")
@@ -176,11 +180,15 @@ async def list_public(
     descending: bool,
     after: tuple[datetime, uuid.UUID] | None,
     limit: int,
+    kind: str | None = None,
 ) -> list[Row[Any]]:
+    """`kind`: `products.kind` (PRODUCT or KIT), or None for every drop (B33)."""
     params: dict[str, Any] = {"statuses": list(statuses), "limit": limit}
     if after is not None:
         params["after_start"], params["after_id"] = after
-    stmt = _LIST[("desc" if descending else "asc", after is not None)]
+    if kind is not None:
+        params["kind"] = kind
+    stmt = _LIST[("desc" if descending else "asc", after is not None, kind is not None)]
     return list((await conn.execute(stmt, params)).all())
 
 

@@ -1,5 +1,71 @@
 # Contract changelog
 
+## 0.13.41 — 2026-12-05
+Patch bump (after B25e's 0.13.40). B33 (5 Dec 2026, the V3 Home's small additions; shapes confirmed by
+drop-frontend's PM in the V3 joint plan): **business kits, the winner receipt's player count and entry fee, launch
+mode and each drop's own max spend.** Additive: new response members, a new optional query parameter, new
+optional request members and new enum values. Nothing changes for a client that ignores them; no `ErrorCode`, WS
+event or golden change; migration 0025 (`products.kind`, `products.items`). One tightening, on an operation the
+mini-app never calls: `POST /admin/products`'s text rules (below).
+- **Business kits.** A prize may be a whole kit to start a small business (a game zone: 2 TVs, 2 PS5s, 4
+  controllers), won whole by one winner, with the same rules, money and clock as any drop. New `ProductKind`
+  (`PRODUCT` | `KIT`) and `KitItem` (`qty` 1–99, `name` 1–120, one language like product names).
+  - `Product` and `DropSummary.product` gain `kind` and `items` (required: `[]` for a PRODUCT, 2–12 for a KIT, in
+    the admin's order). Every product made before 0.13.41 reads `PRODUCT` with `[]`. A kit's `referencePriceSantim`
+    is the whole kit's value.
+  - `Winner` gains `kind` only (a kit's winner card can say so; the items are on the drop).
+  - `GET /drops` takes an optional `kind=product|kit`. Without it every drop is listed, kits included, as before
+    (All drops keeps its kits). A cursor is tied to its `status` and, when given, its `kind`: reused across `kind`
+    values (or between a page with one and a page without) it is 422 `VALIDATION`. Cursors from before 0.13.41
+    keep paging with no `kind`. `kind` is part of the shared answer's key (the `Cache-Control` rule).
+  - `ProductCategory` gains `GAMING`, `BARBER`, `CAFE`, `JUICE`, `TAILORING` (the kits' pictures; any product may
+    use them). **Show OTHER's picture for a value you don't know** (more may come in a patch). `ProductCategory`'s
+    description says "picture and filter group" now, not "kind". These values can reach every answer that carries a
+    category (`Product`, `DropSummary.product`, `Winner`, `MyDropRow.product`, admin answers).
+  - Admin: `AdminProductCreate` takes `kind` (default `PRODUCT`) and `items` (default `[]`): a KIT needs 2–12, a
+    PRODUCT none (422, `errors[].loc` `[body, items]`); item names follow the product name's rules. `AdminProduct`
+    gains `kind` and `items`. The `product.created` audit line gains the kind and the item count, still no text. A
+    kit drop is made as any drop (`POST /admin/drops` with the kit's `productId`).
+- **The winner receipt.** `Winner` gains `registeredCount` (the drop's ACTIVE registrations, as
+  `DropSummary.registeredCount`: "980 players") and `entryFeeSantim` (the winner's paid entry, which is the drop's
+  entry fee: with the bid fees it makes `winnerSpentSantim`, "ETB 10 entry + 5 bids"). Both are already public on
+  the drop; `/winners` stays shared as before (B31: only a mask or a photo makes a page `no-store`).
+- **Launch mode.** `GET /config` gains `display` {`launchMode` (false by default), `minPlayersToShow` (50 by
+  default, ≥ 0)}: server settings per deployment (`LAUNCH_MODE`, `MIN_PLAYERS_TO_SHOW`), no admin switch yet. While
+  `launchMode` is true the app hides a player count below the threshold; every answer still carries every count.
+- **Each drop's max spend.** `DropSummary` gains `maxSpendSantim` (required, ≥ 0): the drop's entry fee + its
+  ladder's fees, the cap the server enforces (no bid past the ladder's end), so a card shows its own figure without
+  the detail read. `DropDetail` already carried it (now with `minimum: 0`). Lines about every drop keep reading
+  `GET /config` `defaultDrop.maxSpendSantim`.
+- **Admin text rules, tightened (admin clients only; security review MINOR 1, B29's NIT 7):** a product's texts
+  (name, kit item names, specs, warranty, delivery terms, the references) now also refuse a bare-domain link
+  (`shop.com`, `drop.et/x`), a `t.me` / `wa.me` / `telegram.me` handle, a `javascript:` text and more than 2
+  combining marks in a row; a name (a product's, a kit item's) needs a letter or a digit. A body B29 took may now
+  answer 422 (`errors[].loc` names the field); "2.5L", "v1.2", "Wi-Fi 6" and "55-inch TV" still pass. Item names
+  are plain text (`KitItem.name`): never HTML, Markdown or a link. Not breaking for the mini-app (it never writes
+  products).
+- **Deploy order:** migrate first (0025, between drops: it refuses with 55006 while a drop is LIVE or PAUSED;
+  `lock_timeout` 2 s, retry on 55P03), then the API, the gateways, the engine and the worker. A 0.13.41 process
+  on 0024 fails every drop read, list, publish and `/winners` (42703); a 0.13.40 process runs on 0025 unchanged
+  (its new products take PRODUCT and `[]`). To undo: roll the code back first, then downgrade (refused while a
+  KIT or a product of a B33 category exists, or a drop runs). An admin retry across the deploy with the same
+  Idempotency-Key replays: a product's stored answer from 0.13.40 is sent with `kind` PRODUCT and `items` `[]`.
+  **Frontend: server first.** A 0.13.40 server ignores `kind` (it lists every drop) and leaves out
+  `product.kind` / `items`, `maxSpendSantim`, `Winner.registeredCount` / `entryFeeSantim` / `kind` and
+  `display`: show the kits row only for items whose `product.kind` is KIT (a missing `kind` reads as PRODUCT).
+- **Server time (info, drop-frontend's ask through /pm):** the offset rule no longer excludes the shared reads. A
+  shared read's answer, token-less included, carries an `X-Server-Time` stamped when the API sent it, also when the
+  API replays it from its own copy (the header middleware stands outside that copy; `max-age=0`, so a browser never
+  reuses one without asking), so a guest's "starts in" countdown may take its offset from the drop lists. Still
+  never from `GET /config` (`max-age=60`: the browser reuses it with its old header). No cache stands in front of
+  the API; one that did would change this rule first. Descriptions only: the server is unchanged.
+- **Frontend:** the kits row and big cards (`kind=kit`), the kit badge on winner cards, launch mode, the receipt's
+  entry + bids and player count, the card's own max. No contract request is answered (the shapes came from the V3
+  joint plan, step 3). **Sync 0.13.41:** generated types gain `ProductKind`, `KitItem`, `Config.display` and the new
+  members (fixtures typed as `DropSummary`, `Product`, `Winner` or `Config` need the new required members;
+  `openapi-typescript` renders `AdminProductCreate.kind` / `items` as required, like `specs`, though the server
+  defaults them); marks unchanged (B21h 1, B23f 1). B21j's planned bump moves to the next free patch.
+
 ## 0.13.40 — 2026-12-04
 Patch bump (after B28a's 0.13.39). B25e (4 Dec 2026; the owner's ask in /pm's session: a test drop on staging should
 be able to start about 5 minutes after it is made): **the start lead is the server's setting, 15 minutes by default

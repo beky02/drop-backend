@@ -10,7 +10,8 @@ every `/v1/admin/*` route (ADR-017; a public process answers 404 before routing)
 
 Create: one transaction, key lock (`lock_key_nowait`: a same-key request while one runs answers 503 at once) →
 replay → the image hosts (`PRODUCT_IMAGE_HOSTS`) → insert → store → audit row **last** (`product.created`:
-ids, enums, santim and counts; no text, not even the name: the log is permanent). No drop row, no clock
+ids, enums (B33: the kind too), santim and counts (B33: the kit's items too); no text, not even the name or an
+item's: the log is permanent). No drop row, no clock
 deadline, no money. Products are never changed or removed here (plan D1).
 """
 
@@ -43,6 +44,7 @@ def _created_audit(product: CatalogueProduct) -> dict[str, Any]:
     """Enums, santim and counts only: no free text (`audit.write` refuses what its redaction would change)."""
     return {
         "category": product.category,
+        "kind": product.kind,  # B33
         "condition": product.condition,
         "costSantim": int(product.cost_santim),
         "referencePriceSantim": None
@@ -50,20 +52,38 @@ def _created_audit(product: CatalogueProduct) -> dict[str, Any]:
         else int(product.reference_price_santim),
         "stock": product.stock,
         "imageCount": len(product.images),
+        "itemCount": len(product.items),  # B33: a kit's items, counted (never their names)
     }
+
+
+def hashed_body(body: AdminProductCreateIn) -> dict[str, Any]:
+    """The body as the key's hash reads it. B33: a PRODUCT's `kind` and empty `items` (the defaults) are left
+    out, so a product body hashes as it did before 0.13.41 and a retry across the deploy still replays."""
+    data = body.model_dump(mode="json", by_alias=True)
+    if data["kind"] == "PRODUCT" and not data["items"]:
+        del data["kind"], data["items"]
+    return data
+
+
+def stored_answer(body: Any) -> Any:
+    """A replay's body (B33 contract-keeper MINOR 1): one stored by 0.13.40 has no `kind` / `items`; its hash
+    matched a PRODUCT's (`hashed_body`), so it is answered as 0.13.41's `AdminProduct` of a PRODUCT."""
+    if isinstance(body, dict) and "kind" not in body:
+        return {**body, "kind": "PRODUCT", "items": []}
+    return body
 
 
 @router.post("/products", status_code=201, response_model=AdminProductOut)
 async def create(
     request: Request, body: AdminProductCreateIn, key: IdempotencyKey, admin: CatalogueAdmin
 ) -> JSONResponse:
-    req_hash = request_hash("POST", "/admin/products", body.model_dump(mode="json", by_alias=True))
+    req_hash = request_hash("POST", "/admin/products", hashed_body(body))
     hosts = settings_of(request).image_host_allowlist
     async with tx(engine_of(request)) as conn:
         await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
-            return JSONResponse(stored.body, status_code=stored.status_code)
+            return JSONResponse(stored_answer(stored.body), status_code=stored.status_code)
         product = await create_product(conn, body.spec(), hosts)
         out = product_out(product)
         await store(conn, admin.admin_id, key, req_hash, 201, out, scope="admin")

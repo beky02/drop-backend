@@ -68,6 +68,9 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "category",
         "image_small",
         "image_medium",
+        # B33 (migration 0025): business kits
+        "kind",
+        "items",
     },
     "drops": {
         "id",

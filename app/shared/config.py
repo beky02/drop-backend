@@ -252,6 +252,11 @@ class Settings(BaseSettings):
     # delivery photo) may name, exactly (lower case, the port included)
     media_host: str = "localhost:3000"
     min_app_build: int = Field(default=0, ge=0)  # a cached app build below it reloads
+    # B33 (V3-1): launch mode, `GET /config` `display`. While DROP is new the app hides a player count below
+    # `min_players_to_show`; the server still sends every count (counts aren't private). Per deployment, read
+    # at start-up; no admin switch yet (the admin UI waits on the owner)
+    launch_mode: bool = False
+    min_players_to_show: int = Field(default=50, ge=0, le=1_000_000)
     # The phone login's numbers, served by GET /config; B16 enforces them (O10: 3 wrong tries, a 10 min lock)
     otp_code_ttl_s: int = Field(default=300, ge=60, le=900)
     otp_resend_after_s: int = Field(default=60, ge=10, le=600)

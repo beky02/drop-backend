@@ -1,5 +1,6 @@
 """Admin bodies: `AdminDropCreate`, the lifecycle command body, `AdminDropRow`, `AdminApproval`
-(openapi 0.5.0); B16a's user search and test credit (0.13.5); B29's catalogue product (0.13.33).
+(openapi 0.5.0); B16a's user search and test credit (0.13.5); B29's catalogue product (0.13.33), B33's kits
+(0.13.41).
 
 Request bodies are exact (`ApiInput`). The ladder and entry fee are only typed here: their ranges are
 guardrails (→ 422 `LADDER_INVALID` + `reason`), checked by `modules/drops` with `core.fees` (plan D2). The
@@ -8,11 +9,19 @@ list lengths are capped only so a request stays small.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 import uuid
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import AfterValidator, Field, StringConstraints, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    Field,
+    StringConstraints,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from app.core.clock import Phase
 from app.core.reports import funding_ratio_x10000
@@ -20,10 +29,16 @@ from app.core.schedule import PhaseKind
 from app.modules.approvals.interface import Approval
 from app.modules.drops.interface import (
     IMAGE_URL_PATTERN,
+    ITEM_QTY_MAX,
+    KIT_MAX_ITEMS,
+    KIT_MIN_ITEMS,
     MAX_URL,
     CatalogueProduct,
     DraftSpec,
     DropView,
+    KitItem,
+    ProductCategory,
+    ProductKind,
     ProductSpec,
 )
 from app.shared.redaction import public_text_problem
@@ -259,17 +274,44 @@ MAX_SPECS = 30
 MAX_SANTIM = 1_000_000_000  # ETB 10 M: a product price, not a ledger amount
 
 
+# B33 security review MINOR 1 (B29 NIT 7): links `public_text_problem` lets through, now on every list card
+# through kit items: a contact handle's host, a script scheme, a bare domain with a common top-level domain.
+# "2.5L", "v1.2", "Wi-Fi 6" and "55-inch TV" still pass.
+_BARE_LINK = re.compile(
+    r"(?i)\b(?:t|wa|telegram)\.me\b|\b(?:javascript|vbscript):"
+    r"|\b[a-z0-9-]{2,}\.(?:com|net|org|et|me|io|ly|app|link|info|biz|xyz|gg|co)\b"
+)
+MAX_MARKS_IN_A_ROW = 2  # B33 security NIT 1: no script these names use stacks more combining marks
+# B33 security NIT 1: Hangul fillers (their NFKC forms are letters) count as no letter
+_FILLERS = frozenset("\u115f\u1160\u3164\uffa0")
+
+
 def public_text(value: str) -> str:
     """B29 (plan D3): a product text every user sees: no blanks at either end, no personal data, links or
-    control characters (`public_text_problem`)."""
+    control characters (`public_text_problem`). B33: no bare-domain link or contact handle (`_BARE_LINK`), no
+    run of more than `MAX_MARKS_IN_A_ROW` combining marks."""
     if value != value.strip():
         raise ValueError("no leading or trailing blanks")
-    problem = public_text_problem(value)
+    problem = public_text_problem(value) or ("a link" if _BARE_LINK.search(value) else None)
     if problem is not None:
         raise ValueError(
             f"the text must not contain {problem}: no phone numbers, long digit runs, emails, links or other "
             "personal data"
         )
+    run = 0
+    for c in value:
+        run = run + 1 if unicodedata.category(c) in ("Mn", "Me") else 0
+        if run > MAX_MARKS_IN_A_ROW:
+            raise ValueError("too many combining marks in a row")
+    return value
+
+
+def shows_a_word(value: str) -> str:
+    """B33 security NIT 1: a name (a product's, a kit item's) shows at least one letter or digit, never only
+    blank-looking characters (fillers, braille blanks, marks)."""
+    shown = unicodedata.normalize("NFKC", value)
+    if not any(unicodedata.category(c)[0] in "LN" and c not in _FILLERS for c in shown):
+        raise ValueError("a name needs a letter or a digit")
     return value
 
 
@@ -284,7 +326,9 @@ def single_line(value: str) -> str:
 
 PublicText = AfterValidator(public_text)
 SingleLine = AfterValidator(single_line)
-Name = Annotated[str, StringConstraints(min_length=1, max_length=120), PublicText, SingleLine]
+Name = Annotated[
+    str, StringConstraints(min_length=1, max_length=120), PublicText, SingleLine, AfterValidator(shows_a_word)
+]
 SpecKey = Annotated[str, StringConstraints(min_length=1, max_length=60), PublicText, SingleLine]
 SpecValue = Annotated[str, StringConstraints(min_length=1, max_length=300), PublicText, SingleLine]
 Line500 = Annotated[str, StringConstraints(min_length=1, max_length=500), PublicText, SingleLine]
@@ -294,13 +338,24 @@ ImageUrl = Annotated[str, StringConstraints(max_length=MAX_URL, pattern=IMAGE_UR
 Santim0 = Annotated[int, Field(ge=0, le=MAX_SANTIM)]
 
 
+class KitItemIn(ApiInput):
+    """`KitItem` (B33): a whole `qty` 1–99 of a `name` with a product name's rules (`Name`)."""
+
+    qty: int = Field(ge=1, le=ITEM_QTY_MAX)
+    name: Name
+
+
 class AdminProductCreateIn(ApiInput):
-    """`AdminProductCreate` (B29). The image hosts are checked by `modules/drops` (`PRODUCT_IMAGE_HOSTS`)."""
+    """`AdminProductCreate` (B29). The image hosts are checked by `modules/drops` (`PRODUCT_IMAGE_HOSTS`).
+    B33: a KIT has 2–12 `items`, a PRODUCT none (`_kit_items`: 422 at `[body, items]`), as 0025's CHECKs."""
 
     name: Name
     specs: dict[SpecKey, SpecValue] = Field(default_factory=dict, max_length=MAX_SPECS)
     condition: Literal["NEW", "USED", "REFURBISHED"]
-    category: Literal["PHONE", "TV", "APPLIANCE", "AIRTIME", "OTHER"]
+    category: ProductCategory
+    kind: ProductKind = "PRODUCT"  # before `items`: `_kit_items` reads it
+    # `validate_default`: a KIT sent without `items` meets `_kit_items` too
+    items: list[KitItemIn] = Field(default_factory=list, max_length=KIT_MAX_ITEMS, validate_default=True)
     cost_santim: Santim0
     reference_price_santim: Santim0 | None = None
     reference_source: Line500 | None = None
@@ -312,12 +367,26 @@ class AdminProductCreateIn(ApiInput):
     delivery_terms: Text2000 | None = None
     stock: int = Field(default=1, ge=0, le=1_000_000)
 
+    @field_validator("items")
+    @classmethod
+    def _kit_items(cls, items: list[KitItemIn], info: ValidationInfo) -> list[KitItemIn]:
+        """B33: the count follows `kind` (a `kind` that failed its own check isn't in `info.data`: its 422 is
+        enough)."""
+        kind = info.data.get("kind")
+        if kind == "KIT" and len(items) < KIT_MIN_ITEMS:
+            raise ValueError(f"a KIT has {KIT_MIN_ITEMS} to {KIT_MAX_ITEMS} items")
+        if kind == "PRODUCT" and items:
+            raise ValueError("a PRODUCT has no items: make it a KIT")
+        return items
+
     def spec(self) -> ProductSpec:
         return ProductSpec(
             name=self.name,
             specs=dict(self.specs),
             condition=self.condition,
             category=self.category,
+            kind=self.kind,
+            items=tuple(KitItem(qty=i.qty, name=i.name) for i in self.items),
             cost_santim=self.cost_santim,
             reference_price_santim=self.reference_price_santim,
             reference_source=self.reference_source,
@@ -331,14 +400,21 @@ class AdminProductCreateIn(ApiInput):
         )
 
 
+class AdminKitItemOut(ApiModel):
+    qty: int
+    name: str
+
+
 class AdminProductOut(ApiModel):
-    """`AdminProduct` (B29): every member sent, null where the catalogue has none."""
+    """`AdminProduct` (B29): every member sent, null where the catalogue has none. B33: `kind`, `items`."""
 
     id: uuid.UUID
     name: str
     specs: dict[str, str]
     condition: str
     category: str
+    kind: str
+    items: list[AdminKitItemOut]
     cost_santim: int
     reference_price_santim: int | None
     reference_source: str | None
@@ -361,6 +437,8 @@ def product_out(product: CatalogueProduct) -> dict[str, Any]:
         specs=dict(product.specs),
         condition=product.condition,
         category=product.category,
+        kind=product.kind,
+        items=[AdminKitItemOut(qty=i.qty, name=i.name) for i in product.items],
         cost_santim=int(product.cost_santim),
         reference_price_santim=None
         if product.reference_price_santim is None

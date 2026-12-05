@@ -42,12 +42,19 @@ FIELDS = {
     "closedAt",
     "deliveryPhotoUrl",
     "deliveryStatus",  # B23c (0.13.30): request 022, the owner's B
+    "kind",  # B33 (0.13.41): a kit's win says so
+    "registeredCount",  # B33: the drop's players
+    "entryFeeSantim",  # B33: the winner's paid entry
 }
 # The winner's spend in the ledger: the entry fee's debit and each of their bids' debits (as B19b's test)
 _SPENT_IN_LEDGER = (
     "SELECT CAST(-coalesce(sum(amount_santim), 0) AS bigint) FROM ledger_entries WHERE user_id = :u AND ("
     "(type = 'ENTRY_FEE_DEBIT' AND ref_id = :d) OR "
     "(type = 'BID_DEBIT' AND ref_id IN (SELECT id FROM bids WHERE drop_id = :d AND user_id = :u)))"
+)
+_ENTRY_IN_LEDGER = (
+    "SELECT CAST(-coalesce(sum(amount_santim), 0) AS bigint) FROM ledger_entries WHERE user_id = :u "
+    "AND type = 'ENTRY_FEE_DEBIT' AND ref_id = :d"
 )
 _ORDER = (
     "SELECT d.id FROM drops d WHERE d.status IN ('AWARDED', 'FULFILLED', 'FORFEITED') "
@@ -102,7 +109,7 @@ async def _set_product(clean_db: DbUrls, drop: uuid.UUID, **cols: object) -> Non
 async def _assert_figures(rig: ApiRig, item: dict[str, Any], winner: uuid.UUID) -> None:
     """The item's money figures are JSON integers (money review MINOR 1: `1300.0` would pass `==`), equal to
     the drop's result and to the winner's ledger debits for the drop."""
-    for key in ("winnerBidsUsed", "winnerSpentSantim"):
+    for key in ("winnerBidsUsed", "winnerSpentSantim", "entryFeeSantim", "registeredCount"):  # B33
         assert type(item[key]) is int, (key, item[key])
     assert item["referencePriceSantim"] is None or type(item["referencePriceSantim"]) is int
     result = (await rig.client.get(f"/v1/drops/{item['dropId']}/result")).json()
@@ -112,6 +119,12 @@ async def _assert_figures(rig: ApiRig, item: dict[str, Any], winner: uuid.UUID) 
     )
     spent = await _scalar(rig, _SPENT_IN_LEDGER, u=winner, d=uuid.UUID(item["dropId"]))
     assert type(spent) is int and item["winnerSpentSantim"] == spent
+    # B33 (money review NIT 4): the receipt's split, entry and bids, each the ledger's for this drop
+    entry = await _scalar(rig, _ENTRY_IN_LEDGER, u=winner, d=uuid.UUID(item["dropId"]))
+    assert (
+        item["entryFeeSantim"] == entry
+        and item["winnerSpentSantim"] - item["entryFeeSantim"] == spent - entry
+    )
 
 
 async def _opt(rig: ApiRig, user: uuid.UUID, show: bool) -> None:
@@ -238,6 +251,16 @@ async def test_item_fields_match_result_product_and_ledger(rig: ApiRig, clean_db
     )
     assert item["referencePriceSantim"] == product["referencePriceSantim"]
     assert item["category"] == product["category"] == "TV"
+    # B33: the receipt's player count and entry fee are the drop's; the kind is its product's
+    assert (
+        (item["registeredCount"], item["entryFeeSantim"], item["kind"])
+        == (
+            detail["registeredCount"],
+            detail["entryFeeSantim"],
+            product["kind"],
+        )
+        == (3, 1000, "PRODUCT")
+    )
 
     assert item["winnerBidsUsed"] == 3
     ladder = await _scalar(rig, "SELECT fee_ladder_santim FROM drops WHERE id = :d", d=ran.drop_id)

@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.shared.config import MAX_ALLOWED_NUMBERS, Settings
-from tests.unit.test_shared_basics import _production_env
+from tests._settings import production_env
 
 
 def _settings(**overrides: Any) -> Settings:
@@ -45,7 +45,7 @@ def test_the_list_is_never_in_a_repr() -> None:
 
 
 def test_staging_requires_the_list_while_the_phone_login_is_served(monkeypatch: pytest.MonkeyPatch) -> None:
-    _production_env(monkeypatch)  # a full deployment's settings, AfroMessage included
+    production_env(monkeypatch)  # a full deployment's settings, AfroMessage included
     monkeypatch.setenv("DROP_ENV", "staging")
     with pytest.raises(ValidationError, match="OTP_ALLOWED_NUMBERS must list the team's numbers in staging"):
         Settings(_env_file=None)
@@ -57,7 +57,7 @@ def test_staging_requires_the_list_while_the_phone_login_is_served(monkeypatch: 
 
 
 def test_production_refuses_the_list(monkeypatch: pytest.MonkeyPatch) -> None:
-    _production_env(monkeypatch)
+    production_env(monkeypatch)
     assert Settings(_env_file=None).drop_env == "production"
     monkeypatch.setenv("OTP_ALLOWED_NUMBERS", "0911000001")
     with pytest.raises(ValidationError, match="OTP_ALLOWED_NUMBERS must be empty in production"):

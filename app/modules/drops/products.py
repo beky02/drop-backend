@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, Literal, get_args
 from urllib.parse import urlsplit
 
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -29,6 +29,37 @@ LIST_LIMIT: Final = 500  # the newest products `GET /admin/products` answers (pl
 # in CSS `url()` or an attribute; `tests/unit/test_admin_product_schema.py` checks the three spellings agree
 IMAGE_URL_PATTERN: Final = r"^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._~%/:@!$&*+,;=?-]*$"
 MAX_URL: Final = 2048
+# B33 (contract 0.13.41 `ProductCategory`, `ProductKind`, `KitItem`; migration 0025's CHECKs say the same)
+ProductCategory = Literal[
+    "PHONE", "TV", "APPLIANCE", "AIRTIME", "OTHER", "GAMING", "BARBER", "CAFE", "JUICE", "TAILORING"
+]
+CATEGORIES: Final[tuple[str, ...]] = get_args(ProductCategory)
+ProductKind = Literal["PRODUCT", "KIT"]
+KIT_MIN_ITEMS: Final = 2
+KIT_MAX_ITEMS: Final = 12
+ITEM_QTY_MAX: Final = 99
+
+
+@dataclass(frozen=True, slots=True)
+class KitItem:
+    """One line of a kit (B33): `qty` 1–99 of `name` (a product name's rules, checked by the admin schema)."""
+
+    qty: int
+    name: str
+
+
+def kit_items(raw: object) -> tuple[KitItem, ...]:
+    """`products.items` as stored (jsonb: a list, or its text) → the items, in order (0025's CHECK holds the
+    shape)."""
+    items = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(items, list):  # pragma: no cover - 0025's CHECK
+        raise ValueError("products.items is not an array")
+    return tuple(KitItem(qty=int(i["qty"]), name=str(i["name"])) for i in items)
+
+
+def items_json(items: tuple[KitItem, ...]) -> str:
+    """The items as `products.items` stores them."""
+    return json.dumps([{"qty": i.qty, "name": i.name} for i in items], ensure_ascii=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +70,8 @@ class ProductSpec:
     specs: Mapping[str, str]
     condition: str
     category: str
+    kind: ProductKind
+    items: tuple[KitItem, ...]  # B33: 2–12 for a KIT, none for a PRODUCT (the admin schema checks it)
     cost_santim: int
     reference_price_santim: int | None
     reference_source: str | None
@@ -60,6 +93,8 @@ class CatalogueProduct:
     specs: Mapping[str, str]
     condition: str
     category: str
+    kind: ProductKind
+    items: tuple[KitItem, ...]
     cost_santim: Santim
     reference_price_santim: Santim | None
     reference_source: str | None
@@ -104,6 +139,8 @@ def _product(row: Any) -> CatalogueProduct:
         specs={str(k): str(v) for k, v in specs.items()},
         condition=row.condition,
         category=row.category,
+        kind=row.kind,
+        items=kit_items(row.items),
         cost_santim=Santim(int(row.cost_santim)),
         reference_price_santim=None
         if row.reference_price_santim is None
@@ -135,6 +172,8 @@ async def create_product(
             "specs": json.dumps(dict(spec.specs), ensure_ascii=False),
             "condition": spec.condition,
             "category": spec.category,
+            "kind": spec.kind,
+            "items": items_json(spec.items),
             "cost": spec.cost_santim,
             "reference_price": spec.reference_price_santim,
             "reference_source": spec.reference_source,

@@ -51,6 +51,32 @@ async def test_config_reads_settings_and_flags(api: ApiRig) -> None:
     ]
 
 
+async def test_config_serves_launch_mode(
+    app_engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str
+) -> None:
+    """B33 criterion 3: `display` as served, the defaults (false, 50) and a deployment's own values."""
+    assert (await _display(app_engine, clean_db, telebirr_keys, redis_url)) == {
+        "launchMode": False,
+        "minPlayersToShow": 50,
+    }
+    launch = await _display(
+        app_engine, clean_db, telebirr_keys, redis_url, launch_mode=True, min_players_to_show=80
+    )
+    assert launch == {"launchMode": True, "minPlayersToShow": 80}
+
+
+async def _display(
+    app_engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str, **settings: Any
+) -> Any:
+    rig, lifespan = await start_api(app_engine, telebirr_keys, clean_db, redis_url, **settings)
+    try:
+        resp = await rig.client.get("/v1/config")
+        assert resp.status_code == 200, resp.text
+        return resp.json()["display"]
+    finally:
+        await stop_api(rig, lifespan)
+
+
 async def test_config_says_safer_play_is_off_in_phase_1(
     app_engine: AsyncEngine, clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str
 ) -> None:

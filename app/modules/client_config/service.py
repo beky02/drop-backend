@@ -11,6 +11,7 @@ Where the other flags come from (plan §6, conflict 5):
 - `saferPlay`: `SAFER_PLAY_ENABLED` (G2, off in phase 1).
 - `money.demo`: `Settings.demo_money`, not production: the deployments where the database allows TEST_CREDIT
   (migration 0001), where sign-up credits demo money (B16a).
+- `display` (B33): `LAUNCH_MODE` and `MIN_PLAYERS_TO_SHOW` (false and 50 by default, V3-1), per deployment.
 """
 
 from __future__ import annotations
@@ -77,6 +78,8 @@ def config_body(settings: Settings, *, topup: bool, paid_bidding: bool) -> dict[
             ],
             "maxSpendSantim": int(max_spend(Santim(entry), [Santim(fee) for fee in ladder])),
         },
+        # B33 (V3-1): settings, not flags; the app hides counts below the threshold while launch mode is on
+        "display": {"launchMode": settings.launch_mode, "minPlayersToShow": settings.min_players_to_show},
         "minAppBuild": settings.min_app_build,
     }
 

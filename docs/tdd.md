@@ -439,7 +439,10 @@ code`) refuses any change, so no bid's or engine's UPDATE ever runs it. `GET /dr
 any case, with or without `DR-`, O as 0 and I or L as 1 (`app/core/drop_codes.py`), and every link uses
 `/drop?code=` (since B23e a share link opens the share page `https://<share host>/d/<code>` first, §7). `products.category` (PHONE | TV | APPLIANCE | AIRTIME | OTHER, NOT NULL, default OTHER) and
 `products.image_small` / `image_medium` (nullable https URLs: request 012's 160 px and 720 px WebP sizes, set in
-the catalogue) are served on `Product` and `DropSummary.product`.
+the catalogue) are served on `Product` and `DropSummary.product`. B33 (migration 0025): `products.kind` (PRODUCT |
+KIT, NOT NULL, default PRODUCT) and `products.items` (jsonb `[{qty, name}]`, NOT NULL, default `[]`: none for a
+PRODUCT, 2–12 for a KIT, qty 1–99), served on both too; a business kit is one prize, won whole, with the same rules,
+money and clock as any drop. `products.category` adds GAMING, BARBER, CAFE, JUICE and TAILORING.
 
 ## 5. Auction engine
 

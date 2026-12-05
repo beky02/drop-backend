@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from app.core.text_rules import CLAIM_NAME_RULE, HANDLE_RULE
 from app.modules.client_config.service import config_body, encode, etag_of, not_modified
 from app.shared.config import DEFAULT_DROP_PHASES, Settings
+from tests._settings import deployed
 from tests.conftest import ROOT
 
 
@@ -104,6 +105,27 @@ def test_body_from_settings() -> None:
     assert body["claimName"] == {"minLength": 3, "maxLength": 60, "pattern": CLAIM_NAME_RULE.pattern}
     assert body["bid"] == {"decisionCeilingMs": 3000} and body["live"] == {"minPingIntervalMs": 2000}
     assert body["phone"] == {"countryCode": "+251", "nationalLength": 9, "leadingDigits": ["9", "7"]}
+
+
+def test_display_defaults() -> None:
+    """B33 criterion 3: launch mode off, the threshold 50 (V3-1), with nothing set."""
+    assert config_body(_settings(), topup=False, paid_bidding=False)["display"] == {
+        "launchMode": False,
+        "minPlayersToShow": 50,
+    }
+
+
+def test_display_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B33 criterion 3: `LAUNCH_MODE` and `MIN_PLAYERS_TO_SHOW` from the environment, as a deployment sets
+    them (0 shows every count)."""
+    monkeypatch.setenv("LAUNCH_MODE", "true")
+    monkeypatch.setenv("MIN_PLAYERS_TO_SHOW", "0")
+    body = config_body(_settings(), topup=False, paid_bidding=False)
+    assert body["display"] == {"launchMode": True, "minPlayersToShow": 0}
+    assert config_body(_settings(min_players_to_show=200), topup=False, paid_bidding=False)["display"] == {
+        "launchMode": True,
+        "minPlayersToShow": 200,
+    }
 
 
 def test_telebirr_login_and_demo_money_follow_the_deployment() -> None:
@@ -228,6 +250,9 @@ def test_if_none_match(header: str | None, expected: bool) -> None:
         ({"media_host": "https://media.drop.et"}, "MEDIA_HOST must be a lower-case host"),  # B23c
         ({"otp_resend_after_s": 300}, "OTP_RESEND_AFTER_S must be shorter"),
         ({"min_app_build": -1}, "min_app_build"),
+        ({"min_players_to_show": -1}, "min_players_to_show"),  # B33
+        ({"min_players_to_show": 1_000_001}, "min_players_to_show"),
+        ({"launch_mode": "sometimes"}, "launch_mode"),
     ],
 )
 def test_settings_refuse_bad_values(overrides: dict[str, Any], match: str) -> None:
@@ -307,17 +332,10 @@ def test_cors_origins_parsed() -> None:
     assert _settings().cors_origin_list == ()  # G5: empty by default
 
 
-def _deployed(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
-    from tests.unit.test_shared_basics import _deploy_as, _production_env
-
-    _production_env(monkeypatch)
-    _deploy_as(monkeypatch, env)
-
-
 @pytest.mark.parametrize("env", ["staging", "production"])
 def test_production_refuses_placeholders(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
     """G4: a deployment sets every value (https, not localhost); the dev placeholders never reach one."""
-    _deployed(monkeypatch, env)
+    deployed(monkeypatch, env)
     assert Settings(_env_file=None).web_host == "miniapp.drop.et"
     for name, value, match in [
         ("CORS_ORIGINS", "http://app.drop.et", f"CORS_ORIGINS must be https in {env}"),

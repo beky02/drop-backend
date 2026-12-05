@@ -34,7 +34,7 @@ from app.core.reports import addis_day_bounds
 from app.modules.drops.interface import get_public_by_code
 from app.modules.public_log import repo, share_page
 from app.modules.public_log.share_page import SharedDrop
-from app.modules.registrations.interface import registered_among
+from app.modules.registrations.interface import counts, registered_among
 from app.modules.users.interface import public_identities
 from app.modules.wallet.interface import drop_refunds
 from app.shared.db import db_now_ms, sqlstate_of, tx
@@ -359,7 +359,7 @@ def winners_search(q: str) -> tuple[str, str | None]:
     return f"%{text_.translate(_LIKE_SPECIALS)}%", parse_code(text_)
 
 
-def _winner_item(row: Any, mask: str | None) -> dict[str, Any]:
+def _winner_item(row: Any, mask: str | None, registered_count: int) -> dict[str, Any]:
     return {
         "dropId": str(row.id),
         "code": row.code,
@@ -371,6 +371,9 @@ def _winner_item(row: Any, mask: str | None) -> dict[str, Any]:
         if row.reference_price_santim is None
         else int(row.reference_price_santim),
         "category": row.category,
+        "kind": row.kind,  # B33: a kit's win says so (its items are on the drop)
+        "registeredCount": registered_count,  # B33: as `DropSummary.registeredCount`
+        "entryFeeSantim": int(row.entry_fee_santim),  # B33: the winner's paid entry, the drop's fee
         "winnerHandle": row.handle,
         "winnerPhoneMask": mask,
         "winnerBidsUsed": int(row.bids_used),
@@ -390,17 +393,24 @@ async def winners(
     limit: int = WINNERS_PAGE,
 ) -> dict[str, Any]:
     """`GET /winners`' page: `Winner` items newest `closedAt` first and the next cursor (null on the last
-    page). The figures are the result's (B19b: the registration's gross spend, before any refund); the mask
-    is read now through `public_identities` (the winner's current opt-in, rule 11); never a photo yet
-    (B23f); `deliveryStatus` from the drop's status (B23c, request 022)."""
+    page). The figures are the result's (B19b: the registration's gross spend, before any refund; B33: its
+    entry fee, so entry + the bid fees = `winnerSpentSantim`); the drop's ACTIVE registrations (B33, as the
+    drop lists count them: `registrations.counts`, batched); the mask is read now through `public_identities`
+    (the winner's current opt-in, rule 11); never a photo yet (B23f); `deliveryStatus` from the drop's status
+    (B23c, request 022)."""
     if not 1 <= limit <= WINNERS_PAGE:
         raise ValueError("1 <= limit <= 20")
     await repo.limit_statements(conn, WINNERS_STATEMENT_TIMEOUT_MS)
     rows = await repo.winners(conn, after=after, search=search, limit=limit + 1)
     page = rows[:limit]
     masks = await public_identities(conn, (r.winner_user_id for r in page))
+    registered = await counts(conn, [r.id for r in page])  # B33: one batched count, in this snapshot
     items = [
-        _winner_item(r, ident.phone_mask if (ident := masks.get(r.winner_user_id)) is not None else None)
+        _winner_item(
+            r,
+            ident.phone_mask if (ident := masks.get(r.winner_user_id)) is not None else None,
+            registered[r.id],
+        )
         for r in page
     ]
     last = page[-1] if len(rows) > limit else None

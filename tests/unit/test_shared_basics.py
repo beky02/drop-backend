@@ -23,6 +23,12 @@ from app.shared.db import create_engine
 from app.shared.ids import uuid7
 from app.shared.logging import REDACTED, RequestIdMiddleware, configure_logging, get_logger
 from app.shared.redaction import public_text_problem
+from tests._settings import (
+    afromessage,
+    deploy_as,
+    production_env,
+    production_keys,
+)
 
 
 # ---------------------------------------------------------------- ids
@@ -51,7 +57,7 @@ def test_settings_read_env(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_production_requires_explicit_db_urls(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DROP_ENV", "production")
     monkeypatch.setenv("TELEBIRR_MODE", "real")
-    _afromessage(monkeypatch)
+    afromessage(monkeypatch)
     with pytest.raises(ValidationError, match="DATABASE_URL"):
         Settings(_env_file=None)
     for name in ("DATABASE_URL", "DATABASE_MIGRATOR_URL", "DATABASE_READONLY_URL"):
@@ -59,82 +65,13 @@ def test_production_requires_explicit_db_urls(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv(
         "REDIS_URL", "rediss://:s3cret@redis.internal:6380/0"
     )  # B07: explicit, with credentials
-    _production_keys(monkeypatch)
+    production_keys(monkeypatch)
     assert Settings(_env_file=None).drop_env == "production"
     monkeypatch.setenv(
         "DATABASE_READONLY_URL", "postgresql+asyncpg://drop_readonly:drop@db.internal:5432/drop"
     )
     with pytest.raises(ValidationError, match="DATABASE_READONLY_URL"):
         Settings(_env_file=None)
-
-
-def _production_keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in (
-        "JWT_PRIVATE_KEY_PATH",
-        "JWT_PUBLIC_KEY_PATH",
-        "TELEBIRR_PRIVATE_KEY_PATH",
-        "TELEBIRR_PUBLIC_KEY_PATH",
-        "ADMIN_JWT_PUBLIC_KEY_PATH",
-    ):
-        monkeypatch.setenv(name, f"/run/secrets/{name.lower()}.pem")
-    monkeypatch.setenv("SHARE_URL_TEMPLATE", "https://s.drop.et/d/{code}")  # B23e: the share page
-    monkeypatch.setenv("TELEBIRR_APP_ID", "app-123")
-    monkeypatch.setenv("TELEBIRR_SHORT_CODE", "123456")
-    monkeypatch.setenv("TELEBIRR_NOTIFY_URL", "https://api.drop.et/v1/webhooks/telebirr/payment")
-    monkeypatch.setenv("TELEBIRR_BASE_URL", "https://telebirr.example.et")
-    monkeypatch.setenv("TRUSTED_PROXY_IPS", "10.0.0.2")  # B06: the load balancer
-    monkeypatch.setenv("PRODUCT_IMAGE_HOSTS", "cdn.drop.et")  # B29: the image CDN
-    monkeypatch.setenv("RATE_LIMIT_KEY_SECRET", "k" * 40)  # B06: keys the rate-limit hashes
-    monkeypatch.setenv("AUTH_HASH_SECRET", "h" * 40)  # B16: keys the phone login's hashes
-    monkeypatch.setenv("LIVE_WS_URL", "wss://api.drop.et/v1/live")  # B08: handed out with tickets
-    monkeypatch.setenv(  # B08: the gateway's read-only role, on the primary
-        "GATEWAY_DATABASE_URL", "postgresql+asyncpg://drop_readonly:s3cret@db-primary.internal:5432/drop"
-    )
-    b18_deployment(monkeypatch, web_host="miniapp.drop.et")
-
-
-def b18_deployment(monkeypatch: pytest.MonkeyPatch, *, web_host: str) -> None:
-    """B18 (G4): what GET /config serves, set for a deployment (no dev placeholder)."""
-    monkeypatch.setenv("CONSENT_VERSION", "2026-11-19")
-    for name, page in (("TERMS", "terms"), ("PRIVACY", "privacy")):
-        for lang in ("am", "en"):
-            monkeypatch.setenv(f"{name}_URL_{lang.upper()}", f"https://drop.et/legal/{page}?lang={lang}")
-    monkeypatch.setenv("SUPPORT_PHONE", "+251911000000")
-    monkeypatch.setenv("SUPPORT_CALLS_FROM", "+251911000001")
-    monkeypatch.setenv("WEB_HOST", web_host)
-    monkeypatch.setenv("SHARE_HOST", "s.drop.et")
-    monkeypatch.setenv("MEDIA_HOST", "media.drop.et")  # B23c: DROP's media host
-
-
-def _afromessage(monkeypatch: pytest.MonkeyPatch) -> None:
-    """B16b: production sends through AfroMessage, with its token, sender name and the owner's budgets."""
-    monkeypatch.setenv("SMS_MODE", "afromessage")
-    monkeypatch.setenv("AFROMESSAGE_TOKEN", "tok-from-the-secret-store")
-    monkeypatch.setenv("AFROMESSAGE_SENDER", "DROP")
-    monkeypatch.setenv("SMS_HOURLY_BUDGET_LOGIN", "300")
-    monkeypatch.setenv("SMS_HOURLY_BUDGET_NOTICES", "2000")
-
-
-TEAM_NUMBER = "+251911000001"  # B28: a staging deployment lists its team's numbers (a made-up one here)
-
-
-def _deploy_as(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
-    """DROP_ENV, and in staging the team's numbers it now requires with the phone login served (B28)."""
-    monkeypatch.setenv("DROP_ENV", env)
-    if env == "staging":
-        monkeypatch.setenv("OTP_ALLOWED_NUMBERS", TEAM_NUMBER)
-
-
-def _production_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("DROP_ENV", "production")
-    monkeypatch.setenv("TELEBIRR_MODE", "real")
-    _afromessage(monkeypatch)
-    for name in ("DATABASE_URL", "DATABASE_MIGRATOR_URL", "DATABASE_READONLY_URL"):
-        monkeypatch.setenv(name, "postgresql+asyncpg://u:s3cret@db.internal:5432/drop")
-    monkeypatch.setenv(
-        "REDIS_URL", "rediss://:s3cret@redis.internal:6380/0"
-    )  # B07: explicit, with credentials
-    _production_keys(monkeypatch)
 
 
 @pytest.mark.parametrize(
@@ -148,7 +85,7 @@ def _production_env(monkeypatch: pytest.MonkeyPatch) -> None:
     ],
 )
 def test_production_refuses_missing_or_dev_keys(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    _production_env(monkeypatch)
+    production_env(monkeypatch)
     assert Settings(_env_file=None).drop_env == "production"
     monkeypatch.setenv(name, "./tools/keys/dev_es256.pem")
     with pytest.raises(ValidationError, match=name):
@@ -168,7 +105,7 @@ def test_production_refuses_missing_or_dev_keys(monkeypatch: pytest.MonkeyPatch,
     ],
 )
 def test_production_requires_telebirr_merchant_settings(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
-    _production_env(monkeypatch)
+    production_env(monkeypatch)
     monkeypatch.delenv(name)
     with pytest.raises(ValidationError, match=name):
         Settings(_env_file=None)
@@ -182,7 +119,7 @@ def test_production_requires_telebirr_merchant_settings(monkeypatch: pytest.Monk
     ],
 )
 def test_production_telebirr_urls_must_be_https(monkeypatch: pytest.MonkeyPatch, name: str, url: str) -> None:
-    _production_env(monkeypatch)
+    production_env(monkeypatch)
     monkeypatch.setenv(name, url)
     with pytest.raises(ValidationError, match=f"{name} must be https"):
         Settings(_env_file=None)
@@ -305,8 +242,8 @@ def test_admin_and_share_settings_guards(
 
 @pytest.mark.parametrize("env", ["production", "staging"])
 def test_admin_key_must_not_be_the_user_key(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
-    _production_env(monkeypatch)
-    _deploy_as(monkeypatch, env)
+    production_env(monkeypatch)
+    deploy_as(monkeypatch, env)
     monkeypatch.setenv("ADMIN_JWT_PUBLIC_KEY_PATH", "/run/secrets/jwt_public_key_path.pem")
     with pytest.raises(ValidationError, match="must not be the user-token key"):
         Settings(_env_file=None)
@@ -315,8 +252,8 @@ def test_admin_key_must_not_be_the_user_key(monkeypatch: pytest.MonkeyPatch, env
 @pytest.mark.parametrize("env", ["production", "staging"])
 def test_admin_token_lifetime_capped_at_1h_outside_dev(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
     """Security review L7 / ADR-010: dev may test longer admin tokens; staging and production may not."""
-    _production_env(monkeypatch)
-    _deploy_as(monkeypatch, env)
+    production_env(monkeypatch)
+    deploy_as(monkeypatch, env)
     monkeypatch.setenv("ADMIN_TOKEN_MAX_TTL_S", "7200")
     with pytest.raises(ValidationError, match="ADMIN_TOKEN_MAX_TTL_S must be at most 3600"):
         Settings(_env_file=None)
@@ -325,7 +262,7 @@ def test_admin_token_lifetime_capped_at_1h_outside_dev(monkeypatch: pytest.Monke
 
 
 def test_production_refuses_plain_http_share_links(monkeypatch: pytest.MonkeyPatch) -> None:
-    _production_env(monkeypatch)
+    production_env(monkeypatch)
     monkeypatch.setenv("SHARE_URL_TEMPLATE", "http://miniapp.drop.et/drop?code={code}")
     with pytest.raises(ValidationError, match="SHARE_URL_TEMPLATE"):
         Settings(_env_file=None)
@@ -350,8 +287,8 @@ def test_deployed_share_links_are_the_share_page(
 ) -> None:
     """B23e (plan D3, criterion 7): outside dev and test the share link is exactly the share page,
     `https://<SHARE_HOST>/d/{code}`, which the contract's `^https://` and the share host's ingress expect."""
-    _production_env(monkeypatch)
-    _deploy_as(monkeypatch, env)
+    production_env(monkeypatch)
+    deploy_as(monkeypatch, env)
     assert Settings(_env_file=None).share_url_template == "https://s.drop.et/d/{code}"
     monkeypatch.setenv("SHARE_URL_TEMPLATE", template)
     with pytest.raises(
@@ -516,21 +453,21 @@ def test_trusted_proxy_ips_must_be_narrow_networks_outside_dev(
     monkeypatch: pytest.MonkeyPatch, value: str, match: str
 ) -> None:
     """B06 security review L2: a too-wide or unparsable entry would trust every hop or silently trust none."""
-    _production_env(monkeypatch)
+    production_env(monkeypatch)
     monkeypatch.setenv("TRUSTED_PROXY_IPS", value)
     with pytest.raises(ValidationError, match=match):
         Settings(_env_file=None)
 
 
 def test_trusted_proxy_ips_accepts_lb_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
-    _production_env(monkeypatch)
+    production_env(monkeypatch)
     monkeypatch.setenv("TRUSTED_PROXY_IPS", "10.0.0.2, 10.0.1.0/24, fd00::/48")
     assert Settings(_env_file=None).trusted_proxy_ips.startswith("10.0.0.2")
 
 
 @pytest.mark.parametrize("value", ["dev-only-rate-limit-key", "short"])
 def test_rate_limit_key_secret_required_outside_dev(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    _production_env(monkeypatch)
+    production_env(monkeypatch)
     monkeypatch.setenv("RATE_LIMIT_KEY_SECRET", value)
     with pytest.raises(ValidationError, match="RATE_LIMIT_KEY_SECRET"):
         Settings(_env_file=None)
@@ -578,7 +515,7 @@ def test_public_text_allows_ordinary_reasons(text: str) -> None:
 
 def test_production_requires_an_explicit_redis_url_with_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     """B07 security review: the relay publishes private user events (balance, spend)."""
-    _production_env(monkeypatch)
+    production_env(monkeypatch)
     assert Settings(_env_file=None).redis_url.startswith("rediss://")
     monkeypatch.delenv("REDIS_URL")
     with pytest.raises(ValidationError, match="REDIS_URL must be set explicitly"):
@@ -592,8 +529,8 @@ def test_production_requires_an_explicit_redis_url_with_credentials(monkeypatch:
 @pytest.mark.parametrize("env", ["staging", "production"])
 @pytest.mark.parametrize("url", [None, "ws://api.drop.et/v1/live", "https://api.drop.et/v1/live"])
 def test_b08_live_ws_url_must_be_wss(monkeypatch: pytest.MonkeyPatch, env: str, url: str | None) -> None:
-    _production_env(monkeypatch)
-    _deploy_as(monkeypatch, env)
+    production_env(monkeypatch)
+    deploy_as(monkeypatch, env)
     if url is None:
         monkeypatch.delenv("LIVE_WS_URL")
     else:
@@ -613,7 +550,7 @@ def test_b08_live_ws_url_must_be_wss(monkeypatch: pytest.MonkeyPatch, env: str, 
 def test_b08_production_needs_an_explicit_gateway_database_url(
     monkeypatch: pytest.MonkeyPatch, url: str | None
 ) -> None:
-    _production_env(monkeypatch)
+    production_env(monkeypatch)
     if url is None:
         monkeypatch.delenv("GATEWAY_DATABASE_URL")
     else:
@@ -626,8 +563,8 @@ def test_b08_production_needs_an_explicit_gateway_database_url(
 def test_b08_runtime_validation_refused_outside_dev_and_test(
     monkeypatch: pytest.MonkeyPatch, env: str
 ) -> None:
-    _production_env(monkeypatch)
-    _deploy_as(monkeypatch, env)
+    production_env(monkeypatch)
+    deploy_as(monkeypatch, env)
     assert Settings(_env_file=None).validate_outgoing is False
     monkeypatch.setenv("GATEWAY_VALIDATE_OUTGOING", "true")
     with pytest.raises(ValidationError, match=f"GATEWAY_VALIDATE_OUTGOING must be off in {env}"):
@@ -641,7 +578,7 @@ def test_b08_runtime_validation_refused_outside_dev_and_test(
 def test_b08_runtime_validation_default(
     monkeypatch: pytest.MonkeyPatch, env: str, flag: str | None, expected: bool
 ) -> None:
-    _deploy_as(monkeypatch, env)
+    deploy_as(monkeypatch, env)
     if flag is not None:
         monkeypatch.setenv("GATEWAY_VALIDATE_OUTGOING", flag)
     assert Settings(_env_file=None).validate_outgoing is expected
@@ -670,7 +607,7 @@ def test_gateway_probe_settings() -> None:
 
 def test_production_refuses_the_push_mock(monkeypatch: pytest.MonkeyPatch) -> None:
     """B10 (plan D10): the mock would mark pushes sent that nobody received."""
-    _production_env(monkeypatch)
+    production_env(monkeypatch)
     assert Settings(_env_file=None).push_mode == "none"
     monkeypatch.setenv("PUSH_MODE", "mock")
     with pytest.raises(ValidationError, match="PUSH_MODE"):
