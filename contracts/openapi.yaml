@@ -2254,8 +2254,8 @@ paths:
         first choice stands. After the end a repeated vote is 410, not 409. **201** `{poll, choice}`: the poll as
         `GET /polls/current` shows it with your vote counted (write it over your copy: no need to read again; it is
         your own answer, never shared; a shared copy you read next may be up to 30 s older, its totals a vote or
-        more behind), and your choice (write it into your `Me.openPollChoice`). **Private:** only you ever see your choice
-        (this answer and your own `GET /me`); everyone sees the totals. A retry with the same Idempotency-Key returns
+        more behind), and your choice (write it into your `Me.openPollChoice`). **Private:** only you ever see your
+        choice (this answer and your own `GET /me`); everyone sees the totals. A retry with the same Idempotency-Key returns
         the stored 201 (its totals as they were then); the same key with another option or on another poll is 422;
         an error is never stored, so a retry decides again. 503 + `Retry-After` when a request with this key is
         still in progress or the server is briefly busy (also a slow read of the totals after the vote): nothing

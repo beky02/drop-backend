@@ -45,9 +45,10 @@ nightly"). **Task:** B03.
 | `ledger_time_backwards` | warning | B11 review: along a user's ledger (`wallet_version` order) `created_at` never goes back (the compliance pack buckets by it); a DB clock step back can cause it |
 | `balance_above_cap` | warning | balance > ETB 1,000 (refunds may do this, plan K1) |
 
-B09: the role reads `payment_events`, `topup_orders`, `return_refunds`, `settlement_items` and `idempotency_keys`
-by column (no bodies, references or stored responses), so never `SELECT *` from them, and no check may need a
-hidden column.
+B09: the role reads `payment_events`, `topup_orders`, `return_refunds` and `settlement_items` by column (no
+bodies, references or stored responses), so never `SELECT *` from them, and no check may need a hidden column.
+Since 0027 (B34b) it reads nothing of `idempotency_keys` (a vote's key row, timed against the live totals, would
+name the voter), as of `idempotency_claims` and `poll_votes`.
 
 B12d (B12c concurrency NIT 1): `check_all` reads the bids, then the drops' clock audit rows (`drop.started`, `drop.paused`, `drop.resumed`) once for both deadline checks, then the drops; `deadline_not_last_bid` needs `snapshot()` (every caller uses one), `bid_hash_chain` would hold without it (a resume committed after the bids were read is after every one of them).
 

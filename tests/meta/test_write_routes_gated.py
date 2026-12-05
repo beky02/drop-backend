@@ -129,8 +129,8 @@ def test_routes_that_check_consent_in_the_handler_do_so_first() -> None:
             endpoint = route.endpoint
             assert inspect.unwrap(endpoint) is endpoint, (method, path)
             assert endpoint.__globals__["require_consent"] is require_consent, (method, path)
-            session = inspect.signature(endpoint).parameters["user"].annotation
-            assert session in (CurrentUserDep, "CurrentUserDep"), (method, path)
+            session = inspect.signature(endpoint, eval_str=True).parameters["user"].annotation
+            assert session is CurrentUserDep, (method, path)  # the object itself (security re-read NIT 2)
             (func,) = ast.parse(textwrap.dedent(inspect.getsource(endpoint))).body
             assert isinstance(func, ast.AsyncFunctionDef | ast.FunctionDef), (method, path)
             assert len(func.decorator_list) == 1, (method, path)
