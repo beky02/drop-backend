@@ -2363,6 +2363,15 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 ### No task yet
 
+- [ ] The default timer (the owner, 5 Dec 2026: "waiting five minutes after reset is a lot", after testing). The
+  defaults reset to 5:00 for the first 20 minutes (3:00 from 20, 1:00 from 35, 0:30 from 45, 0:10 from 60), and
+  players hold back until the clock is nearly out, so the room waits nearly the whole reset after each bid. The
+  owner chose to try shorter resets on staging first, per drop, with no code change: admin create's `phases`, /pm's
+  suggestion 2:00 from 0, 1:00 from 5 min, 0:30 from 10, 0:20 from 15, 0:10 from 20 (60/45/30/20/10 s for a quick
+  team test). Changing the default for every drop is a task with drop-frontend: `core.clock.DEFAULT_PHASES` and
+  `tools/gen_golden.py` (golden CSVs: the owner's word, and drop-frontend uses the same files), `GET /config`
+  `defaultDrop`, the Postman body, `tools/staging_drops.py`, the rules screen's "5:00 → 3:00 → …", the practice
+  drop, PRD §1.1 / §4.3, ADR-020 — the owner's decision after the staging trial
 - [ ] A SUSPENDED or CLOSED account can't withdraw `showMaskedPhone` (`current_user` answers 403 for it), and
   `users.service.public_identities` / `bid_identity` have no status filter, so its opted-in 2-digit mask stays in
   the public log, the winners list and live views. Either hide the mask for a non-ACTIVE account in
