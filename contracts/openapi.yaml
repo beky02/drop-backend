@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.40
+  version: 0.13.41
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -171,7 +171,8 @@ info:
       (`GET /drops/{dropId}/bids`, `/public/*` and `GET /winners`, per client address) and the share page (`https://<shareHost>/d/<code>`, per
       client address). Values are server settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except these:
-      - **The shared reads (B31, 0.13.35):** the 200s of `GET /drops`, `GET /drops/{dropId}`,
+      - **The shared reads (B31, 0.13.35):** the 200s of `GET /drops` (each `status`, `kind` and `cursor` its own
+        answer), `GET /drops/{dropId}`,
         `GET /drops/by-code/{code}`, `GET /winners` (with or without `q` and `cursor`) and
         `GET /drops/{dropId}/result` to a request **without an Authorization header** send
         `Cache-Control: public, max-age=0, s-maxage=N`: N is 5 for the drop lists, a drop and by-code, 10 for
@@ -1185,17 +1186,25 @@ paths:
         AWARDED, NO_WINNER, FULFILLED, FORFEITED, CANCELLED, POSTPONED (newest start first: every final status). A
         postponed drop stays SCHEDULED with its new start and `postponedFromStartAt` (B25, 0.13.32), so it stays among
         the upcoming ones. POSTPONED is no longer produced (0.13.34, B25a: no funding gate); an old drop the gate
-        stopped keeps it and is listed in results. DRAFT drops are never listed. Pages of 20; pass `nextCursor`
-        back as `cursor` with the same `status`. The bearer token is optional: with a valid one, every item carries
+        stopped keeps it and is listed in results. DRAFT drops are never listed. `kind` (B33, 0.13.41) keeps only
+        the drops whose prize is a product (`product`) or a business kit (`kit`); without it every drop is listed,
+        kits included, as before. Pages of 20; pass `nextCursor` back as `cursor` with the same `status` and the same
+        `kind` (or none, if the page had none). The bearer token is optional: with a valid one, every item carries
         `isRegistered` (a private answer); without one the answer is shared and may be up to 5 s old (about a second
         after an admin's or the engine's change to a drop: publish, postpone, cancel, pause, resume, start, close;
-        see the `Cache-Control` rule). Take "joined" from `GET /me/drops`.
+        see the `Cache-Control` rule; `kind` is part of what is shared, so a kit page and an every-drop page are two
+        answers). Take "joined" from `GET /me/drops`.
       security: [{}, { bearer: [] }]
       parameters:
         - name: status
           in: query
           required: true
           schema: { type: string, enum: [live, upcoming, results] }
+        - name: kind
+          in: query
+          description: >-
+            Only drops whose `product.kind` is PRODUCT (`product`) or KIT (`kit`); omitted, every drop (B33, 0.13.41)
+          schema: { type: string, enum: [product, kit] }
         - name: cursor
           in: query
           schema: { type: string, maxLength: 200 }
@@ -1223,7 +1232,10 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "422":
-          description: VALIDATION (unknown status, or a cursor that is malformed or from another status)
+          description: >-
+            VALIDATION (unknown status or kind, or a cursor that is malformed or from another status or another
+            `kind`: a cursor from a `kind=kit` page is refused on a `kind=product` page and on a page without `kind`,
+            and one from a page without `kind` on a page with one)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -2795,15 +2807,18 @@ paths:
       tags: [admin]
       summary: Add a product to DROP's catalogue (B29)
       description: >-
-        Roles ADMIN, OPS; one admin; audited (`product.created`: the category, condition, cost, reference price,
-        stock and the number of images; no text, not even the name). The product can then be used by `POST /admin/drops`
+        Roles ADMIN, OPS; one admin; audited (`product.created`: the category, kind, condition, cost, reference price,
+        stock, the number of images and the number of kit items; no text, not even the name). The product can then be used by `POST /admin/drops`
         (`productId`). Products are added, never changed or removed through the API (no rename: a drop's history
         names its product as it was made). Image URLs are https, plain ASCII with a host; where the deployment lists
         image hosts (`PRODUCT_IMAGE_HOSTS`, required in production) every image's host must be one of them, exactly
-        (a URL with a port matches none; → 422, `errors[].type` `product.image_host`). Names, spec keys and values
-        and the two references fill one line (no line breaks). The texts users see (name, specs, warranty, delivery terms, the
-        reference source and the retailer reference) take no phone numbers, long digit runs, emails, links or
-        control characters (→ 422). A retry with the same Idempotency-Key returns the stored response.
+        (a URL with a port matches none; → 422, `errors[].type` `product.image_host`). Names, kit item names, spec
+        keys and values and the two references fill one line (no line breaks). The texts users see (name, kit item
+        names, specs, warranty, delivery terms, the reference source and the retailer reference) take no phone
+        numbers, long digit runs, emails, links or control characters (→ 422). A business kit (B33, 0.13.41) is
+        `kind` KIT with 2–12 `items`; a PRODUCT takes none (→ 422, `errors[].loc` `[body, items]`). A kit drop is made
+        and run as any drop (`POST /admin/drops` with the kit's `productId`): one winner gets the whole kit. A retry
+        with the same Idempotency-Key returns the stored response.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -3826,10 +3841,18 @@ components:
 
     Product:
       type: object
-      required: [id, name, image, images, category, condition, referencePriceSantim]
+      required: [id, name, image, images, category, kind, items, condition, referencePriceSantim]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
+        kind: { $ref: "#/components/schemas/ProductKind" }
+        items:
+          type: array
+          maxItems: 12
+          items: { $ref: "#/components/schemas/KitItem" }
+          description: >-
+            A kit's items in the admin's order, 2–12 of them; empty for a PRODUCT (B33, 0.13.41). One language, like
+            `name`.
         image: { type: string, format: uri, description: "The main image (= images[0])" }
         images: { type: array, minItems: 1, items: { type: string, format: uri } }
         imageSmall:
@@ -3850,7 +3873,9 @@ components:
         specs: { type: object, additionalProperties: { type: string } }
         condition: { type: string, enum: [NEW, USED, REFURBISHED] }
         warranty: { type: [string, "null"] }
-        referencePriceSantim: { type: [integer, "null"] }
+        referencePriceSantim:
+          type: [integer, "null"]
+          description: The retail price ("prize worth"); for a KIT, the whole kit's value (B33, 0.13.41)
         referenceSource: { type: [string, "null"], example: "Avg of 3 Addis retailers, 12 Nov" }
         retailerReference: { type: [string, "null"] }
         deliveryTerms: { type: string }
@@ -3858,9 +3883,28 @@ components:
     ProductCategory:
       type: string
       description: >-
-        The product's kind, for filters and icons. OTHER for anything else (and every product made before 0.13.7).
-        AIRTIME is kept for the parked starter drop's prize; no phase-1 product uses it.
-      enum: [PHONE, TV, APPLIANCE, AIRTIME, OTHER]
+        The prize's picture and filter group (not its `kind`). OTHER for anything else (and every product made before
+        0.13.7). AIRTIME is kept for the parked starter drop's prize; no phase-1 product uses it. GAMING, BARBER,
+        CAFE, JUICE and TAILORING (B33, 0.13.41) are for business kits (a game zone, a barber's, a coffee stand, a
+        juice bar, a tailor's), though any product may use them. More values may come in a patch: show OTHER's
+        picture for one you don't know.
+      enum: [PHONE, TV, APPLIANCE, AIRTIME, OTHER, GAMING, BARBER, CAFE, JUICE, TAILORING]
+
+    ProductKind:
+      type: string
+      description: >-
+        What the prize is (B33, 0.13.41): PRODUCT, one item (every product made before 0.13.41), or KIT, a business
+        kit of several items won whole by one winner, with the same rules, money and clock as any drop
+      enum: [PRODUCT, KIT]
+
+    KitItem:
+      type: object
+      description: One line of a kit (B33, 0.13.41), e.g. 2 × "PS5 console"
+      required: [qty, name]
+      additionalProperties: false
+      properties:
+        qty: { type: integer, minimum: 1, maximum: 99 }
+        name: { type: string, minLength: 1, maxLength: 120, description: "One line, one language, like a product name" }
 
     DropStatus:
       type: string
@@ -3879,7 +3923,7 @@ components:
     DropSummary:
       type: object
       required: [id, code, status, startAt, postponedFromStartAt, registrationOpensAt, joinOpen, product, entryFeeSantim,
-                 registeredCount]
+                 registeredCount, maxSpendSantim]
       properties:
         id: { type: string, format: uuid }
         code:
@@ -3909,16 +3953,30 @@ components:
         deadlineAt: { type: [string, "null"], format: date-time }
         product:
           type: object
-          required: [name, image, category, referencePriceSantim]
+          required: [name, image, category, kind, items, referencePriceSantim]
           properties:
             name: { type: string }
             image: { type: string, format: uri }
             imageSmall: { type: string, format: uri, pattern: "^https://", description: "As `Product.imageSmall` (160 px)" }
             imageMedium: { type: string, format: uri, pattern: "^https://", description: "As `Product.imageMedium` (720 px)" }
             category: { $ref: "#/components/schemas/ProductCategory" }
+            kind: { $ref: "#/components/schemas/ProductKind" }
+            items:
+              type: array
+              maxItems: 12
+              items: { $ref: "#/components/schemas/KitItem" }
+              description: As `Product.items` (a kit card lists them; empty for a PRODUCT)
             referencePriceSantim: { type: [integer, "null"], description: "As `Product.referencePriceSantim`" }
         entryFeeSantim: { type: integer }
         registeredCount: { type: integer }
+        maxSpendSantim:
+          type: integer
+          minimum: 0
+          description: >-
+            The most one player can spend in this drop: its entry fee + every fee on its ladder (B33, 0.13.41; also on
+            `DropDetail`). The server caps every player there (no bid past the ladder's end). Admin sets each drop's
+            terms, so show this drop's figure on its card; a line about every drop reads `GET /config`
+            `defaultDrop.maxSpendSantim`.
         bidCount: { type: integer }
         winnerHandle: { type: [string, "null"] }
         isRegistered:
@@ -3943,7 +4001,7 @@ components:
                 Deprecated (0.13.0): drops have no hard stop (B26a): every drop still ends (the clock runs out in
                 its last phase, whose reset is short, 10 s by default, and each player has at most `maxBids` bids:
                 a bound in bids, not time, which each late joiner raises). Always null (0.13.36).
-            maxSpendSantim: { type: integer, description: entry + sum(ladder) }
+            maxSpendSantim: { type: integer, minimum: 0, description: "entry + sum(ladder), as `DropSummary.maxSpendSantim`" }
             registrationClosesAt:
               type: string
               format: date-time
@@ -4397,11 +4455,22 @@ components:
         A catalogue product (B29). Texts have no leading or trailing blanks. `specs` is a flat map
         of strings (at most 30 entries). Money is integer santim. The first image is the product's main image
         (`Product.image`); `imageSmall` / `imageMedium` are its 160 px and 720 px WebP sizes, given as URLs (the
-        server doesn't resize or check them).
+        server doesn't resize or check them). A business kit (B33, 0.13.41): `kind` KIT with 2–12 `items`, and
+        `referencePriceSantim` the whole kit's value; a PRODUCT (the default) takes no `items`.
       required: [name, condition, category, costSantim, images]
       additionalProperties: false
       properties:
         name: { type: string, minLength: 1, maxLength: 120, example: "Galaxy A17 128 GB" }
+        kind: { $ref: "#/components/schemas/ProductKind", default: PRODUCT }
+        items:
+          type: array
+          maxItems: 12
+          default: []
+          items: { $ref: "#/components/schemas/KitItem" }
+          description: >-
+            A KIT's items, 2–12, in the order users see them (each name follows `name`'s rules: one line, no blanks
+            at either end, no phone numbers, long digit runs, emails, links or control characters); none for a
+            PRODUCT (→ 422 either way, `errors[].loc` `[body, items]`). Names may repeat.
         specs:
           type: object
           maxProperties: 30
@@ -4451,7 +4520,7 @@ components:
     AdminProduct:
       type: object
       description: A catalogue product as admins see it (B29). Every member is sent; null where the catalogue has none.
-      required: [id, name, specs, condition, category, costSantim, referencePriceSantim, referenceSource,
+      required: [id, name, specs, condition, category, kind, items, costSantim, referencePriceSantim, referenceSource,
                  retailerReference, images, imageSmall, imageMedium, warranty, deliveryTerms, stock, createdAt,
                  dropCount]
       additionalProperties: false
@@ -4461,6 +4530,12 @@ components:
         specs: { type: object, additionalProperties: { type: string } }
         condition: { type: string, enum: [NEW, USED, REFURBISHED] }
         category: { $ref: "#/components/schemas/ProductCategory" }
+        kind: { $ref: "#/components/schemas/ProductKind" }
+        items:
+          type: array
+          maxItems: 12
+          items: { $ref: "#/components/schemas/KitItem" }
+          description: As `Product.items` (B33, 0.13.41)
         costSantim: { type: integer }
         referencePriceSantim: { type: [integer, "null"] }
         referenceSource: { type: [string, "null"] }
@@ -4646,7 +4721,8 @@ components:
     Config:
       type: object
       description: "`GET /config` (A1). No personal data, no copy: the app has its strings."
-      required: [flags, money, consent, phone, otp, handle, claimName, bid, live, support, links, defaultDrop, minAppBuild]
+      required: [flags, money, consent, phone, otp, handle, claimName, bid, live, support, links, defaultDrop, display,
+                 minAppBuild]
       additionalProperties: false
       properties:
         flags:
@@ -4773,6 +4849,24 @@ components:
                   resetS: { type: integer }
                   kind: { type: string, enum: [WARMUP, HEATING, HOT, FINAL, LAST] }
             maxSpendSantim: { type: integer }
+        display:
+          type: object
+          required: [launchMode, minPlayersToShow]
+          additionalProperties: false
+          description: >-
+            How the app shows player counts (B33, 0.13.41). Server settings set per deployment (`LAUNCH_MODE`,
+            `MIN_PLAYERS_TO_SHOW`), shown after the processes restart; no admin switch yet. Counts aren't private:
+            every answer still carries every count, and the app decides what to show.
+          properties:
+            launchMode:
+              type: boolean
+              description: >-
+                While true (DROP is new), hide a player count below `minPlayersToShow` (a drop's `registeredCount`,
+                a winner's `registeredCount`, the live room's counts). False by default
+            minPlayersToShow:
+              type: integer
+              minimum: 0
+              description: The smallest player count shown while `launchMode` is true; 50 by default
         minAppBuild:
           type: integer
           minimum: 0
@@ -4981,8 +5075,9 @@ components:
         A drop won, as its result reads it (`GET /drops/{dropId}/result`: the same `code`, `winnerHandle`,
         `winnerBidsUsed`, `winnerSpentSantim`, `winnerPhoneMask` and `closedAt`). `imageSmall` and `imageMedium` are
         sent as null when the catalogue has none, where `Product` and `DropSummary.product` leave them out.
-      required: [dropId, code, productName, image, imageSmall, imageMedium, referencePriceSantim, category, winnerHandle,
-                 winnerPhoneMask, winnerBidsUsed, winnerSpentSantim, closedAt, deliveryPhotoUrl, deliveryStatus]
+      required: [dropId, code, productName, image, imageSmall, imageMedium, referencePriceSantim, category, kind,
+                 registeredCount, entryFeeSantim, winnerHandle, winnerPhoneMask, winnerBidsUsed, winnerSpentSantim,
+                 closedAt, deliveryPhotoUrl, deliveryStatus]
       additionalProperties: false
       properties:
         dropId: { type: string, format: uuid }
@@ -4991,8 +5086,25 @@ components:
         image: { type: string, format: uri, description: The product's main image }
         imageSmall: { type: [string, "null"], format: uri, description: "Null without one: use image" }
         imageMedium: { type: [string, "null"], format: uri, description: "Null without one: use image" }
-        referencePriceSantim: { type: [integer, "null"] }
+        referencePriceSantim:
+          type: [integer, "null"]
+          description: The prize's worth, as `Product.referencePriceSantim` (a kit's whole value)
         category: { $ref: "#/components/schemas/ProductCategory" }
+        kind:
+          $ref: "#/components/schemas/ProductKind"
+          description: A business kit's win says so (B33, 0.13.41); its items are on the drop (`GET /drops/{dropId}`)
+        registeredCount:
+          type: integer
+          minimum: 0
+          description: >-
+            The drop's players: its ACTIVE registrations, as `DropSummary.registeredCount` counts them (B33, 0.13.41;
+            the receipt's "980 players")
+        entryFeeSantim:
+          type: integer
+          minimum: 0
+          description: >-
+            The entry fee the winner paid, which is the drop's entry fee (B33, 0.13.41). With the winner's bid fees
+            it makes `winnerSpentSantim`: the receipt's "ETB 10 entry + 5 bids" reads this and `winnerBidsUsed`
         winnerHandle:
           type: string
           description: >-
