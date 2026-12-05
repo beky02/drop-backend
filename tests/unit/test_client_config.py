@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from app.core.text_rules import CLAIM_NAME_RULE, HANDLE_RULE
 from app.modules.client_config.service import config_body, encode, etag_of, not_modified
 from app.shared.config import DEFAULT_DROP_PHASES, Settings
+from tests._settings import deployed
 from tests.conftest import ROOT
 
 
@@ -331,17 +332,10 @@ def test_cors_origins_parsed() -> None:
     assert _settings().cors_origin_list == ()  # G5: empty by default
 
 
-def _deployed(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
-    from tests.unit.test_shared_basics import _deploy_as, _production_env
-
-    _production_env(monkeypatch)
-    _deploy_as(monkeypatch, env)
-
-
 @pytest.mark.parametrize("env", ["staging", "production"])
 def test_production_refuses_placeholders(monkeypatch: pytest.MonkeyPatch, env: str) -> None:
     """G4: a deployment sets every value (https, not localhost); the dev placeholders never reach one."""
-    _deployed(monkeypatch, env)
+    deployed(monkeypatch, env)
     assert Settings(_env_file=None).web_host == "miniapp.drop.et"
     for name, value, match in [
         ("CORS_ORIGINS", "http://app.drop.et", f"CORS_ORIGINS must be https in {env}"),

@@ -20,7 +20,7 @@ from app.core.schedule import MIN_START_LEAD_MS
 from app.modules.drops import service as drops
 from app.shared.config import Settings
 from app.shared.errors import ProblemError
-from tests.unit.test_client_config import _deployed
+from tests._settings import deployed
 from tools import staging_drops
 
 NOW = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
@@ -37,7 +37,7 @@ def test_the_default_is_15_minutes() -> None:
 
 def test_production_refuses_a_lead_under_15_minutes(monkeypatch: pytest.MonkeyPatch) -> None:
     """At start-up, like the other production guards: players get 15 minutes' notice of a drop's start."""
-    _deployed(monkeypatch, "production")
+    deployed(monkeypatch, "production")
     assert Settings(_env_file=None).min_start_lead_s == 900  # unset: today's 15 minutes
     for ok in ("900", "1800"):
         monkeypatch.setenv("MIN_START_LEAD_S", ok)
@@ -49,7 +49,7 @@ def test_production_refuses_a_lead_under_15_minutes(monkeypatch: pytest.MonkeyPa
 
 
 def test_staging_takes_one_minute(monkeypatch: pytest.MonkeyPatch) -> None:
-    _deployed(monkeypatch, "staging")
+    deployed(monkeypatch, "staging")
     monkeypatch.setenv("MIN_START_LEAD_S", "60")
     assert Settings(_env_file=None).min_start_lead_ms == MINUTE_MS
     monkeypatch.setenv("MIN_START_LEAD_S", "59")
