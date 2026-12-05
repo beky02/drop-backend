@@ -84,7 +84,12 @@ def test_the_vote(contract: dict[str, Any]) -> None:
     assert "a second vote in the poll with another key is 409 and your first choice stands" in text
     assert "**Private:** only you ever see your choice" in text
     assert "the same key with another option or on another poll is 422" in text
-    assert "not opened yet, set aside without being opened, or opened ahead of its `opensAt`" in text  # 404
+    assert "not opened yet, set aside without being opened, or still open and before its `opensAt`" in text
+    assert "it is final: a poll never reopens" in text
+    responses = op["responses"]
+    assert "final for this poll (it never reopens)" in _flat(responses["410"]["description"])
+    assert "Hide its section now, even while a shared copy" in _flat(responses["410"]["description"])
+    assert "read `GET /me` if your copy is null or for another poll" in _flat(responses["409"]["description"])
 
 
 def test_choice_shapes_are_the_caller_s_own(contract: dict[str, Any]) -> None:
@@ -99,6 +104,7 @@ def test_choice_shapes_are_the_caller_s_own(contract: dict[str, Any]) -> None:
     text = _flat(field["description"])
     assert "Your vote in the poll `GET /polls/current` shows now" in text
     assert "Null when you haven't voted in it, or when no poll is current" in text
+    assert "Show it only when its `pollId` is the shown `Poll.id`" in text
     # nothing about a voter in what everyone sees (B34a's shapes stay totals only)
     for name in ("Poll", "PollOption", "AdminPoll"):
         assert not {"pollId", "optionId", "userId", "choice", "voters"} & set(schemas[name]["properties"])
@@ -130,7 +136,7 @@ def test_the_codes_and_the_info_rules(contract: dict[str, Any]) -> None:
 
 def test_the_changelog_says_what_the_mini_app_sees() -> None:
     entry = _entry("0.13.44")
-    assert "B34b" in entry and "Additive" in entry and "no migration" in entry
+    assert "B34b" in entry and "Additive" in entry and "Migration 0027 (no client change)" in entry
     assert "**the contract's first 410**" in entry
     assert "201** `{poll: Poll, choice: PollChoice}`" in entry
     assert "no re-read of the poll or of `GET /me`" in entry
@@ -144,3 +150,8 @@ def test_the_changelog_says_what_the_mini_app_sees() -> None:
     assert "coded scenarios +9 (231 → 240)" in entry and "LOST scenarios 16 → 17" in entry
     assert "`ERROR_CODES` gains `ALREADY_VOTED` and `POLL_CLOSED`" in entry
     assert "every `Me` fixture and mock gains `openPollChoice`" in entry
+    # contract-keeper MINORs 1–3: the 410 is final, a cached choice is checked against the shown poll, and the
+    # mocks' "answers outside the contract" test needs the poll's id and body
+    assert "on 410 hide that poll's section at once, even while a shared copy still shows it" in entry
+    assert "Show it only when its `pollId` is the shown `Poll.id`" in entry
+    assert "needs a `pollId` in its `ids` (the mock's current poll) and a `bodyFor` row `{optionId}`" in entry

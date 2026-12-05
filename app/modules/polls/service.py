@@ -33,7 +33,7 @@ from app.core.clock import to_ms
 from app.core.hashchain import iso_ms
 from app.core.polls import MAX_OPTIONS, MIN_OPTIONS, PollStatus, percents, status_at, vote_refusal
 from app.modules.polls import repo
-from app.shared.db import db_now_ms, sqlstate_of
+from app.shared.db import constraint_of, db_now_ms, sqlstate_of
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
 
@@ -45,7 +45,8 @@ _UNIQUE: Final = "23505"  # `polls_one_open`: another poll was opened at the sam
 _CHECK: Final = "23514"  # `guard_poll`: the end passed between the check and the update
 VOTE_READ_TIMEOUT_MS: Final = READ_TIMEOUT_MS  # B34b: the vote answer's read of the totals (57014 → 503)
 _NOT_OPEN: Final = "55000"  # `guard_poll_vote`: the poll isn't open for votes (only the clock moved)
-_FOREIGN_KEY: Final = "23503"  # the composite key: an option of another poll (the route checks it first)
+_FOREIGN_KEY: Final = "23503"
+_OPTION_KEY: Final = "poll_votes_poll_id_option_id_fkey"  # 0026's composite key: an option of another poll
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,8 +307,8 @@ async def vote(conn: AsyncConnection, poll_id: uuid.UUID, option_id: uuid.UUID, 
     except DBAPIError as exc:
         if sqlstate_of(exc) == _NOT_OPEN:  # the guard: the clock passed `ends_at` since the check
             raise _poll_closed() from None
-        if sqlstate_of(exc) == _FOREIGN_KEY:  # pragma: no cover - the route's check decides first
-            raise _other_option() from None
+        if sqlstate_of(exc) == _FOREIGN_KEY and constraint_of(exc) == _OPTION_KEY:  # pragma: no cover
+            raise _other_option() from None  # the route's check decides first; any other key is a 500
         raise
     if not inserted:
         raise ProblemError(ErrorCode.ALREADY_VOTED, 409, "you already voted in this poll")
@@ -316,8 +317,9 @@ async def vote(conn: AsyncConnection, poll_id: uuid.UUID, option_id: uuid.UUID, 
     return Voted(poll=poll, choice=Choice(poll_id=poll_id, option_id=option_id))
 
 
-async def open_poll_choice(conn: AsyncConnection, user_id: uuid.UUID) -> Choice | None:
-    """`Me.openPollChoice`: the caller's vote in the poll `GET /polls/current` shows now (OPEN and inside its
-    times by the database clock), or None; one statement on the primary key `(poll_id, user_id)`."""
-    row = await repo.open_choice(conn, user_id)
+async def open_poll_choice(conn: AsyncConnection, user_id: uuid.UUID, now: datetime) -> Choice | None:
+    """`Me.openPollChoice`: the caller's vote in the poll `GET /polls/current` shows at `now` (OPEN and inside
+    its times; `now` is `GET /me`'s one database clock reading), or None; one statement on the primary key
+    `(poll_id, user_id)`."""
+    row = await repo.open_choice(conn, user_id, now)
     return None if row is None else Choice(poll_id=row.poll_id, option_id=row.option_id)

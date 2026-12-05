@@ -78,7 +78,7 @@ async def get_me(request: Request, user: CurrentUserDep) -> MeOut:
         unread = await unread_count(conn, user.user_id, now)
         claim = await pending_claim(conn, user.user_id)
         stats = await me_stats.read(conn, user.user_id, now)  # B22e: the month from this snapshot's clock
-        choice = await open_poll_choice(conn, user.user_id)  # B34b: the current poll by the database clock
+        choice = await open_poll_choice(conn, user.user_id, now)  # B34b: the poll current at `now`
     changed = None if profile.handle_changed_at is None else to_ms(profile.handle_changed_at)
     changeable = next_handle_change(changed, to_ms(now))  # B16e's rule; None = allowed now
     return MeOut(

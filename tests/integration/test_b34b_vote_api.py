@@ -162,8 +162,11 @@ async def test_the_guard_s_refusal_is_poll_closed(
 ) -> None:
     """Plan D6 (B34a concurrency MINOR 4): the route's clock reads say "open" (made to lag the database's),
     while the poll's end has passed by the real clock. The insert goes ahead and `guard_poll_vote` refuses it
-    (55000, a `DBAPIError`): the answer is 410, never a 500, and nothing is kept."""
+    (55000, a `DBAPIError`): the answer is 410, never a 500, and nothing is kept; for a player who voted
+    before the end too (the guard runs before the conflict check: 410, not 409; concurrency review NIT 2)."""
     poll = await open_new_poll(api)
+    voter = await api.consented_session("251911000502")
+    assert (await post_vote(api, voter, poll["id"], _option(poll, 1))).status_code == 201  # while open
     now = await api.db_now()
     await end_poll(clean_db.admin, poll["id"], now)  # opened an hour ago, ended a minute ago
 
@@ -183,9 +186,10 @@ async def test_the_guard_s_refusal_is_poll_closed(
     monkeypatch.setattr(repo, "insert_vote", spied)
     session = await api.consented_session()
     _problem(await post_vote(api, session, poll["id"], _option(poll, 0)), 410, "POLL_CLOSED")
-    assert [str(p) for p in inserts] == [poll["id"]]  # the guard, not the route's check, refused it
-    assert await _rows(api) == []
-    assert await _count(api, "SELECT count(*) FROM idempotency_keys WHERE status_code = 201") == 0
+    _problem(await post_vote(api, voter, poll["id"], _option(poll, 2)), 410, "POLL_CLOSED")  # not 409
+    assert [str(p) for p in inserts] == [poll["id"]] * 2  # the guard, not the route's check, refused both
+    assert len(await _rows(api)) == 1  # the voter's first vote only
+    assert await _count(api, "SELECT count(*) FROM idempotency_keys WHERE status_code = 201") == 1
 
 
 # ------------------------------------------------------------------ 404 and 422
@@ -290,22 +294,35 @@ async def test_guests_and_inactive_accounts(api: ApiRig) -> None:
 
 # ------------------------------------------------------------------ the totals' read
 async def test_a_slow_answer_read_is_busy(api: ApiRig, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Plan D7: the totals' read after the insert runs under a statement limit; over it (57014) the answer is
-    503 + `Retry-After: 1` and nothing is kept (the vote rolls back with it). A retry with the key votes."""
+    """Plan D7: the totals' read after the insert runs under a statement limit, set only after the insert (so
+    it never caps the insert's lock wait: concurrency review NIT 1); over it (57014) the answer is 503 +
+    `Retry-After: 1` and nothing is kept (the vote rolls back with it). A retry with the key votes."""
     poll = await open_new_poll(api)
     session = await api.consented_session()
-    options = repo.options
+    options, insert_vote, limit_statements = repo.options, repo.insert_vote, repo.limit_statements
+    calls: list[str] = []
 
     async def slow(conn: AsyncConnection, poll_ids: Any) -> Any:
         await conn.execute(text("SELECT pg_sleep(0.5)"))  # cancelled by the 1 ms limit
         return await options(conn, poll_ids)
 
+    async def inserting(conn: AsyncConnection, *args: Any) -> bool:
+        calls.append("insert_vote")
+        return await insert_vote(conn, *args)
+
+    async def limiting(conn: AsyncConnection, timeout_ms: int) -> None:
+        calls.append("limit_statements")
+        await limit_statements(conn, timeout_ms)
+
     monkeypatch.setattr(service, "VOTE_READ_TIMEOUT_MS", 1)
     monkeypatch.setattr(repo, "options", slow)
+    monkeypatch.setattr(repo, "insert_vote", inserting)
+    monkeypatch.setattr(repo, "limit_statements", limiting)
     key = uuid.uuid4()
     resp = await post_vote(api, session, poll["id"], _option(poll, 0), key)
     assert _problem(resp, 503, "INTERNAL")["detail"] == "busy, retry shortly"
     assert resp.headers["retry-after"] == "1"
+    assert calls == ["insert_vote", "limit_statements"]  # the limit only after the insert
     assert await _rows(api) == []
     assert await _count(api, "SELECT count(*) FROM idempotency_keys WHERE status_code = 201") == 0
     monkeypatch.undo()

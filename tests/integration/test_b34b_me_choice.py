@@ -2,7 +2,7 @@
 `GET /polls/current` shows (OPEN and inside its times by the database clock), else null: before a vote, with
 no current poll, for a DRAFT, once the poll ends (its times moved as the superuser, never a real wait: B13a)
 or is closed. Never another player's choice. One statement on the primary key `(poll_id, user_id)`
-(EXPLAIN)."""
+(EXPLAIN), at `GET /me`'s one database clock reading."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import pytest
 from sqlalchemy import text
 
 from app.modules.polls import repo
+from app.shared.db import db_now_ms
 from app.shared.ids import uuid7
 from tests._api import ApiRig
 from tests._db import DbUrls
@@ -63,7 +64,7 @@ async def test_the_lookup_is_one_index_scan(api: ApiRig) -> None:
     async with api.engine.begin() as conn:
         await conn.execute(text("SET LOCAL enable_seqscan = off"))
         sql = text("EXPLAIN (FORMAT JSON) " + str(repo._OPEN_CHOICE.text))
-        plan = (await conn.execute(sql, {"user": uuid7()})).scalar_one()
+        plan = (await conn.execute(sql, {"user": uuid7(), "now": await db_now_ms(conn)})).scalar_one()
     plan = json.loads(plan) if isinstance(plan, str) else plan
     nodes: list[tuple[str, str]] = []
 

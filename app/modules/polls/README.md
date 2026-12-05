@@ -31,6 +31,8 @@ Owns `polls`, `poll_options`, `poll_votes` (migration 0026). Import `app.modules
   (`repo.open_choice`: one statement, one clock reading, `polls_one_open` and the primary key), read by `users`'
   `GET /me` through `interface.py`.
 - **Privacy (rule 11):** only totals leave this module, but the caller's own choice (the vote's 201 and their
-  own `GET /me`). No read returns a voter's id; `drop_readonly` reads
+  own `GET /me`). The vote's stored 201 (`idempotency_keys`) holds the choice; since 0027 (B34b security review
+  m1) `drop_readonly` reads nothing of `idempotency_keys`, so a vote's key row can't be timed against the live
+  totals either. No read returns a voter's id; `drop_readonly` reads
   nothing of `poll_votes` (a vote's time could be matched with the vote's `idempotency_keys` row); audit rows
   carry counts and times, never text, a vote or a user.

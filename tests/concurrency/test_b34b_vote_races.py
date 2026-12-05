@@ -21,7 +21,9 @@ import uuid
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
+from app.modules.polls import repo
 from app.shared.idempotency import IDEMPOTENCY_LOCK_NS, KEY_IN_PROGRESS
 from tests._api import ApiRig
 from tests._polls import open_new_poll, post_vote
@@ -60,10 +62,24 @@ async def test_two_first_votes_at_once_leave_one_row(api: ApiRig) -> None:
 
 
 @pytest.mark.parametrize("outcome", ["commit", "rollback"])
-async def test_a_vote_meets_a_close_in_flight(api: ApiRig, outcome: str) -> None:
+async def test_a_vote_meets_a_close_in_flight(
+    api: ApiRig, outcome: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The route's own `FOR SHARE` and its re-check after the lock decide (concurrency review MINOR 1): on a
+    committed close the insert is never tried, so the 410 isn't the guard's backstop."""
     poll = await open_new_poll(api)
     session = await api.consented_session()
     option = poll["options"][0]["id"]
+    inserts: list[uuid.UUID] = []
+    insert_vote = repo.insert_vote
+
+    async def spied(
+        conn: AsyncConnection, poll_id: uuid.UUID, option_id: uuid.UUID, user_id: uuid.UUID
+    ) -> bool:
+        inserts.append(poll_id)
+        return await insert_vote(conn, poll_id, option_id, user_id)
+
+    monkeypatch.setattr(repo, "insert_vote", spied)
     async with api.engine.connect() as holder:
         trans = await holder.begin()
         await holder.execute(text("UPDATE polls SET status = 'CLOSED' WHERE id = :id"), {"id": poll["id"]})
@@ -73,10 +89,11 @@ async def test_a_vote_meets_a_close_in_flight(api: ApiRig, outcome: str) -> None
     resp = await voting
     if outcome == "commit":
         assert resp.status_code == 410 and resp.json()["code"] == "POLL_CLOSED", resp.text
+        assert inserts == []  # refused by the re-check after the lock, before any insert
         assert await _rows(api) == []
     else:
         assert resp.status_code == 201, resp.text
-        assert len(await _rows(api)) == 1
+        assert len(inserts) == 1 and len(await _rows(api)) == 1
 
 
 async def test_a_repeat_while_the_first_runs_is_key_busy(api: ApiRig) -> None:

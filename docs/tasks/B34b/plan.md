@@ -5,8 +5,9 @@
 no money moves, the contract change is additive, no protection is removed, no golden file changes, no long run.
 
 Branch `task/B34b` from main `0fcc832` (B34a merged at `63d452f`: contract 0.13.43, migration head 0026). Contract
-**0.13.44** (patch, additive). **No migration** (B34a's 0026 holds every database rule: the vote guard, the primary
-key, the composite key, the grants). No golden file, flag, WS event or money change.
+**0.13.44** (patch, additive). No migration was planned (B34a's 0026 holds every database rule: the vote guard, the
+primary key, the composite key, the grants); **after the reviews, migration 0027** (D12: a grant tightened). No
+golden file, flag, WS event or money change.
 
 Sources: `docs/tasks/B34b/spec.md`, `docs/tasks/B34/spec.md` §3, §4, §6 and criteria 2, 3, 5, B34a's plan and
 report, the project lead's scope brief (5 Dec 2026), `app/modules/polls/*`, `app/modules/users/router.py`,
@@ -85,6 +86,16 @@ migration 0026, the contract.
   with the poll id only); no audit row; the stored idempotent answer holds the voter's choice (rule 5 as written;
   B34a's security review: acceptable while `drop_readonly` reads neither `poll_votes` nor `request_hash`).
 
+- **D12 (added after the reviews, 5 Dec 2026): migration `0027_keys_unread`** — security-privacy MINOR m1: since
+  this task every vote stores a 201 in `idempotency_keys`, and `drop_readonly` still read its `user_id`,
+  `status_code` and `created_at` (0007's payment-review grant): the voter and the time to the microsecond, matched
+  with the live totals (a token or a query skips the shared copy), would name a choice made while no other vote
+  lands in the same gap. Nothing that runs as `drop_readonly` reads the table (no query in `app/` or `tools/`, no
+  runbook), so 0027 revokes the four columns (`REVOKE SELECT (…) ON idempotency_keys FROM drop_readonly`): a grant
+  tightened, no protection removed, no lock on the table (a column REVOKE holds nothing on the relation: checked
+  on Postgres 16), safe while drops run. The brief allowed 0027 "if one turns out to be needed". `idempotency_keys`
+  is in `tools/selection.py` `BID_TABLES`, so `make gate` runs every perf test for it: owed (BACKLOG §3), as B34a's.
+
 ## 3. Files
 - **Contract first:** `contracts/openapi.yaml` (0.13.44: `POST /polls/{pollId}/votes`; `PollChoice`;
   `Me.openPollChoice`; `ErrorCode` + `ALREADY_VOTED`, `POLL_CLOSED`; the `polls` tag; the rate-limit sentence),
@@ -94,6 +105,8 @@ migration 0026, the contract.
 - `app/modules/polls/{repo,service,router,interface}.py`, its README.
 - `app/modules/users/{router,schemas}.py` (+ `openPollChoice`), the router's docstring.
 - `infra/deploy/nginx/templates/drop-public.conf.template`, `infra/deploy/nginx/README.md`.
+- `migrations/versions/0027_keys_unread.py` (D12), `tests/integration/test_b34b_migration.py`,
+  `tests/integration/test_db_roles.py` (`idempotency_keys` → `NOT_READ`).
 - Tests: `tests/unit/core/test_polls.py`, `tests/property/test_polls_props.py`,
   `tests/integration/test_b34b_vote_api.py` (new), `tests/integration/test_b34b_me_choice.py` (new),
   `tests/concurrency/test_b34b_vote_races.py` (new), `tests/contract/test_b34b_contract.py` (new),
@@ -109,10 +122,11 @@ migration 0026, the contract.
   (this task uses only fresh Testcontainers databases; it stays for whoever smoke-tests on `make dev`'s database).
 - **Gates (owner's standing rules):** `make check`; the task's own tests; the slow files it touches, by file
   (B34a's poll suites, the `GET /me` suites, `test_rate_limits.py`, `test_write_routes_gated.py`, the ingress rig);
-  `make openapi`; `make golden` (no diff). **Owed (BACKLOG §3):** `make gate`. **No perf path:** the router is
-  already in `MODULE_ROUTERS` (`app/entrypoints/api.py` unchanged), the bucket is `me_writes`
-  (`app/shared/ratelimit.py` unchanged), `shared_reads.py` passes POSTs untouched, no global error mapping, no
-  migration. So `make perf AB=main` is not owed by this task.
+  `make openapi`; `make golden` (no diff). **Owed (BACKLOG §3):** `make gate`. **No perf path in the code:** the
+  router is already in `MODULE_ROUTERS` (`app/entrypoints/api.py` unchanged), the bucket is `me_writes`
+  (`app/shared/ratelimit.py` unchanged), `shared_reads.py` passes POSTs untouched, no global error mapping. D12's
+  migration names `idempotency_keys` (in `BID_TABLES`), so by B13d the gate runs every perf test for it: owed with
+  B34a's every-perf-test row (any A/B on main after the merge covers both).
 - **Review panel:** contract-keeper (the operation, two codes, a required `Me` field, the first 410, the sync note),
   concurrency-clock (410 by the database clock at both checks and the guard, the 55000 mapping, one vote under
   concurrency, a close against a vote, the statement limit after the insert), security-privacy (votes private,

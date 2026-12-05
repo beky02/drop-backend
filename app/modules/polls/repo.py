@@ -6,7 +6,7 @@ Every time is the database clock: the current poll is chosen by `clock_timestamp
 (`:now`) to both of its checks; `guard_poll` stamps `opened_at` / `closed_at` itself. Counts are one grouped
 read per option: an index-only scan of `poll_votes (poll_id, option_id)` (plan D3). No statement here
 returns a voter's id; B34b's vote writes the caller's own, and `open_choice` reads only the caller's own
-vote, by the primary key `(poll_id, user_id)`.
+vote, by the primary key `(poll_id, user_id)`, at the caller's database clock reading.
 """
 
 from __future__ import annotations
@@ -78,13 +78,13 @@ _VOTE: Final = text(
     "INSERT INTO poll_votes (poll_id, option_id, user_id) VALUES (:poll, :option, :user) "
     "ON CONFLICT (poll_id, user_id) DO NOTHING RETURNING option_id"
 )
-# `GET /me`'s `openPollChoice`: the caller's vote in the poll `_CURRENT` picks (one clock reading), by the
-# primary key
+# `GET /me`'s `openPollChoice`: the caller's vote in the poll `_CURRENT` would pick at `:now` (`/me`'s one
+# database clock reading: the poll's times are whole milliseconds, so the floored reading decides as the
+# clock does), by the primary key
 _OPEN_CHOICE: Final = text(
-    "WITH c AS MATERIALIZED (SELECT clock_timestamp() AS now) "
-    "SELECT v.poll_id, v.option_id FROM polls p CROSS JOIN c "
+    "SELECT v.poll_id, v.option_id FROM polls p "
     "JOIN poll_votes v ON v.poll_id = p.id AND v.user_id = :user "
-    "WHERE p.status = 'OPEN' AND p.opens_at <= c.now AND c.now < p.ends_at"
+    "WHERE p.status = 'OPEN' AND p.opens_at <= :now AND :now < p.ends_at"
 )
 
 
@@ -168,6 +168,6 @@ async def insert_vote(
     return (await conn.execute(_VOTE, params)).first() is not None
 
 
-async def open_choice(conn: AsyncConnection, user_id: uuid.UUID) -> Row[Any] | None:
-    """The caller's `(poll_id, option_id)` in the current poll, or None."""
-    return (await conn.execute(_OPEN_CHOICE, {"user": user_id})).first()
+async def open_choice(conn: AsyncConnection, user_id: uuid.UUID, now: datetime) -> Row[Any] | None:
+    """The caller's `(poll_id, option_id)` in the poll current at `now` (the database clock), or None."""
+    return (await conn.execute(_OPEN_CHOICE, {"user": user_id, "now": now})).first()

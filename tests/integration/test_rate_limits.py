@@ -204,6 +204,26 @@ async def test_the_poll_vote_shares_the_me_writes_bucket(make_rig: Rig) -> None:
         assert (await snapshot_counts(rig.engine))["poll_votes"] == 1
 
 
+async def test_the_poll_vote_checks_consent_before_the_rate_limit(make_rig: Rig) -> None:
+    """B34b plan D1 (security review NIT 2): without the current consent the vote is 403 every time, never
+    429, even past the bucket: the consent comes before the limit, which a refused vote never uses."""
+    async with make_rig(rate_limit_me_writes_count=2) as rig:
+        a = await _bidder(rig)
+        async with rig.engine.begin() as conn:
+            poll_id, options = await insert_poll(conn)
+            await conn.execute(text("UPDATE polls SET status = 'OPEN' WHERE id = :id"), {"id": poll_id})
+            await conn.execute(
+                text("UPDATE users SET consent_version = NULL WHERE id = :u"), {"u": a.user_id}
+            )
+        url, body = f"/v1/polls/{poll_id}/votes", {"optionId": str(options[0])}
+        for _ in range(3):  # more than the bucket holds
+            refused = await rig.client.post(url, json=body, headers=a.headers())
+            assert refused.status_code == 403 and refused.json()["code"] == "CONSENT_REQUIRED", refused.text
+        assert (await _me_write(rig, a, "me_consent")).status_code == 204  # the bucket's first write
+        voted = await rig.client.post(url, json=body, headers=a.headers())
+        assert voted.status_code == 201, voted.text  # its second
+
+
 async def _opt_out(rig: ApiRig, bidder: Bidder) -> httpx.Response:
     return await rig.client.patch(
         "/v1/me/preferences", json={"smsReminders": False}, headers=bidder.headers()
