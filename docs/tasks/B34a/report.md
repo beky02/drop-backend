@@ -6,7 +6,10 @@ drop-frontend's PM agreed): this is B34a; B34b (the vote, `Me.openPollChoice`) h
 `docs/tasks/B34b/spec.md`. Ready to merge at the report's commit; /pm merges, applies §7 and starts B34b. Not merged,
 not pushed. Contract **0.13.43** (patch, additive); migration **0026** (`polls`, `poll_options`, `poll_votes`); no
 golden file, `ErrorCode`, flag or WS change; no money moves. Plan auto-approved under the owner's standing approval
-(27 Nov 2026).
+(27 Nov 2026). drop-frontend's PM confirmed the B34a and B34b shapes for F81 with no changes (5 Dec 2026): the
+always-200 `{poll: Poll | null}`, no option `position`, integer shares, the token-less read with a copy up to 30 s
+old, `{poll, choice}` written into their cache and `Me.openPollChoice` without a re-read. They were sent 0.13.43
+(the read declares no 429; the sync isn't types-only); /pm tells them at the merge, and B34b at its own.
 
 ## 1. What changed
 - **Contract 0.13.43:** `GET /polls/current` (public, `security: []`, tag `polls`): always 200 `{poll: Poll | null}`;
