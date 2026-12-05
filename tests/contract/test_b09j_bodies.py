@@ -12,7 +12,8 @@ from typing import Any, Final
 
 import pytest
 
-from app.entrypoints.api import create_app
+from app.entrypoints.api import ADMIN_PREFIX, create_app
+from app.shared.config import ADMIN_MAX_BODY_BYTES, PUBLIC_MAX_BODY_BYTES
 from tests._api import ApiRig
 from tests._bodies import (
     UNREADABLE,
@@ -22,6 +23,7 @@ from tests._bodies import (
     json_operations,
     operation,
     scheme,
+    too_large,
     unreadable,
 )
 from tests.conftest import CONTRACTS
@@ -152,10 +154,20 @@ async def _walk(api: ApiRig, body: bytes, content_type: str | None) -> dict[str,
 @pytest.mark.slow
 @pytest.mark.parametrize("name", UNREADABLE)
 async def test_unreadable_body(api: ApiRig, name: str) -> None:
-    """Criterion 1: the same 422 on every JSON operation, before the session is checked."""
+    """Criterion 1: the same 422 on every JSON operation, before the session is checked. B28b: a body over the
+    path's cap (16 KiB, 64 KiB on the admin paths) gets the cap's 413 instead, before it is read: "too deep"
+    (60,000 bytes) on the public paths."""
     body, pos = UNREADABLE[name]
     answers = await _walk(api, body, "application/json")
-    assert {where: got for where, got in answers.items() if got != unreadable(pos)} == {}
+
+    def expected(where: str) -> Answer:
+        path = where.split()[1]
+        cap = ADMIN_MAX_BODY_BYTES if path.startswith(ADMIN_PREFIX + "/") else PUBLIC_MAX_BODY_BYTES
+        return too_large() if len(body) > cap else unreadable(pos)
+
+    assert {where: got for where, got in answers.items() if got != expected(where)} == {}
+    if name == "too deep":  # both answers are reached: the cap on public paths, the reader on admin ones
+        assert {expected(where)[0] for where in answers} == {413, 422}
 
 
 JSON_CONTENT_TYPES: Final = (

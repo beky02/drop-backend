@@ -434,7 +434,6 @@ async def test_refund_reported_first_waits_though_it_fits(pay: PayRig, says: str
 UNREADABLE: Final = {
     "not UTF-8": b'{"amountSantim": 5000\xff}',
     "latin-1": '{"amountSantim": 5000, "note": "caf\xe9"}'.encode("latin-1"),
-    "nested too deep": b"[" * 100_000 + b"]" * 100_000,
     "integer over 4300 digits": b'{"amountSantim": ' + b"9" * 5000 + b"}",
 }
 OTHER_ENCODINGS: Final = {
@@ -464,6 +463,21 @@ async def test_unreadable_body_is_422(pay: PayRig, name: str) -> None:
     """Review R-11, decided in B09j (R15-A): malformed JSON's answer, before the session is checked. It was
     FastAPI's own 400."""
     await _refused_before_the_session(pay, UNREADABLE[name])
+
+
+async def test_a_body_nested_too_deep_is_over_the_cap(pay: PayRig) -> None:
+    """B28b (contract 0.13.42): JSON nested deeper than the reader takes (about 10,000 levels) is longer than
+    the public cap (16 KiB holds 8,191 levels), so it now gets the cap's 413, still before the session, and
+    no order made. The reader's own refusal is `tests/unit/test_json_body.py`'s (and the admin paths',
+    `test_b09j_bodies.py`)."""
+    body = b"[" * 100_000 + b"]" * 100_000
+    session, _ = await pay.user()
+    signed = {**pay.api.write_headers(session), "content-type": "application/json"}
+    for headers in (signed, {"content-type": "application/json"}):
+        resp = await pay.api.client.post("/v1/wallet/topups", content=body, headers=headers)
+        assert (resp.status_code, resp.json()["code"]) == (413, "VALIDATION")
+        assert resp.headers["content-type"] == "application/problem+json"
+    assert (await pay.wallet(session))["topupRoomSantim"] == 100_000  # no order was made
 
 
 @pytest.mark.parametrize("name", OTHER_ENCODINGS)
