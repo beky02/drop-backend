@@ -124,6 +124,10 @@ def test_public_prefixes_reach_the_api(fresh: Edge, method: str, path: str) -> N
         "/v1/mex",
         "/v1/winners/",  # B23a: the exact path only
         "/v1/winnersx",
+        "/v1/polls",  # B34a: the current poll's exact path only (the vote's comes with B34b)
+        "/v1/polls/",
+        "/v1/polls/currentx",
+        f"/v1/polls/{uuid.UUID(int=1)}/votes",
         "/metrics",
         "/v1/webhooks/other",
         "/v1/awards",
@@ -430,6 +434,14 @@ def test_the_winners_location_logs_emerg_only() -> None:
     assert '"~^GET:/v1/winners$" $binary_remote_addr;' in text
 
 
+def test_the_poll_location_is_a_limited_read() -> None:
+    """B34a: `GET /v1/polls/current` is proxied (exact path) under the public reads' per-address limit."""
+    text = (NGINX_DIR / "templates" / "drop-public.conf.template").read_text()
+    polls = text.split("location = /v1/polls/current {", 1)[1].split("\n    }", 1)[0]
+    assert "limit_req zone=drop_log_reads" in polls and "proxy_api.conf" in polls
+    assert '"~^GET:/v1/polls/current$" $binary_remote_addr;' in text
+
+
 def test_the_handle_check_and_share_locations_log_emerg_only() -> None:
     """B23e: `/v1/handles/check?handle=` is typed text, and a share link may carry whatever query a messenger
     added; an error line quotes the request with its query: only EMERG is logged there, as `/v1/winners`."""
@@ -484,11 +496,18 @@ def test_public_log_reads_are_limited_per_address(fresh: Edge) -> None:
     # tests, so the reach check is here, in this window, not in the allowlist test)
     winners = fresh.request("GET", "/v1/winners?q=galaxy&cursor=x")
     assert winners.from_api and winners.status == 422, (winners.status, winners.body[:200])
-    reads = [fresh.request("GET", f"/v1/drops/{drop}/bids") for _ in range(LOG_READS_BURST + 1)]
-    assert [r.from_api for r in reads[:LOG_READS_BURST]] == [True] * LOG_READS_BURST
+    polls = fresh.request("GET", "/v1/polls/current")  # B34a: the current poll too (none: a 200 with null)
+    assert polls.from_api and polls.status == 200, (polls.status, polls.body[:200])
+    reads = [fresh.request("GET", f"/v1/drops/{drop}/bids") for _ in range(LOG_READS_BURST)]
+    assert [r.from_api for r in reads[:-1]] == [True] * (LOG_READS_BURST - 1)
     assert_problem(reads[-1], 429, "RATE_LIMITED")
     assert int(reads[-1].headers["retry-after"]) >= 1
-    for path in ("/v1/public/hash/daily/2026-11-25", f"/v1/public/drops/{drop}/log.csv", "/v1/winners?q=a"):
+    for path in (
+        "/v1/public/hash/daily/2026-11-25",
+        f"/v1/public/drops/{drop}/log.csv",
+        "/v1/winners?q=a",
+        "/v1/polls/current",
+    ):
         limited = fresh.request("GET", path)  # the same window: also log reads (B23a: the winners list too)
         assert_problem(limited, 429, "RATE_LIMITED")
         assert int(limited.headers["retry-after"]) >= 1

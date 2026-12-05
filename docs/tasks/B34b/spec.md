@@ -36,7 +36,8 @@ gate), the contract's `GET /polls/current` and `Poll`.
    - the answer: `{poll: Poll, choice: {pollId, optionId}}`, the poll as `GET /polls/current` shows it, read in
      the vote's transaction;
    - new `ErrorCode`s `ALREADY_VOTED` (409) and `POLL_CLOSED` (410), in the contract and `app/shared/errors.py`;
-   - the public nginx template proxies the vote's path (B34a added only `location = /v1/polls/current`).
+   - the public nginx template proxies the vote's path (B34a added only `location = /v1/polls/current`;
+     `tests/ingress/test_ingress.py` lists `/v1/polls/{id}/votes` among the edge's 404s until then).
 2. **`Me.openPollChoice`** (B34's §3): `{pollId, optionId}` for the current poll if the caller voted, else null;
    `users` reads it through `polls`' `interface.py`; one indexed lookup on the primary key (poll, user).
 3. **Privacy** (B34's §6): no answer shows who voted for what, but the voter's own `GET /me` and vote answer; no log
