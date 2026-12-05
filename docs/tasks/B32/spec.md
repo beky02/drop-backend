@@ -58,12 +58,22 @@ Until this lands, the mini-app spreads those reads over a random 0–10 s per pl
      a read in the gateway at the close: bounded, batched, off the event loop's hot path. The plan says how
      `balanceSantim` stays true after the cancel's commit.
    - **(c) No new message for the close.** `mine` is what the player's last `you` already says: `bidsUsed` and
-     `spentSantim` change only on their own bids, and the bidder's `you` commits with the bid. `won` means
-     `closed.winnerHandle` equals the player's own handle, and the balance doesn't move at a close. Only the cancel
-     then needs a final `you`.
+     `spentSantim` change only on their own bids, and the bidder's `you` commits with the bid. The balance doesn't
+     move at a close. Only the cancel then needs a final `you`.
+     - **`won` never comes from comparing handles** (drop-frontend's PM, 5 Dec 2026). Their F08a AC 2 forbids it:
+       a handle can be renamed, and the winning bid carries the handle as it was hashed then. drop-frontend accepts
+       either of two ways:
+       - (c1) `won` = `closed.winningBid.seq` equals the player's own last accepted bid's seq. The app holds it from
+         the bid's 201 (`BidAccepted.seq`). For a reopened page, `you` gains an optional `lastBidSeq` (the player's
+         own last accepted bid; null without one). The plan says where `you_payload` reads it without a new lock or
+         a slow query.
+       - (c2) a tiny final `you` after `closed` carrying only `mine.won`. That brings back (a) or (b)'s fan-out cost
+         for one field.
+     - drop-frontend has agreed the rest of (c): `bidsUsed` and `spentSantim` from the last `you`, and a cold open of
+       an ended drop reads `GET /result` once. The cancel's final `you` stays as request 026 writes it.
      - The plan checks every case: a player who never got a `you`, a stale `isLeader`, a replaced socket.
-     - If the plan picks (c), the task session tells drop-frontend's PM before the plan gate, because request 026
-       then changes on their side.
+     - If the plan picks (c), the task session tells drop-frontend's PM before the plan gate, with the way it picks
+       for `won`, because request 026 then changes on their side.
    - A mix is fine, for example (c) for the close and (a) or (b) for the cancel. **Recommended:** the plan picks the
      cheapest design that meets criterion 3 and says why.
 3. **The cancel's numbers:**
@@ -112,7 +122,8 @@ Until this lands, the mini-app spreads those reads over a random 0–10 s per pl
      equal to `GET /result`'s for them, and the balance equal to the wallet's.
    - A lobby sub or an unregistered user gets none, and no player ever gets another's.
    - If the close uses (c), a test shows `mine` is derivable from the last `you` + `closed` in each case scope 2
-     lists.
+     lists. `won` comes from a seq (c1) or the server (c2), never from a handle. With (c1), a test covers a winner
+     who renamed their handle after their last bid.
 3. **Another live drop's bids aren't held behind a 10,000-player end.** The plan states the bound, and a perf test
    measures it. Its run follows the owner's word: by file if under ~15 min, else owed in BACKLOG §3.
 4. Contract drift and the WS schema check pass. The `CHANGELOG` says what the mini-app sees: nothing changes for a
