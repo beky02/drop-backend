@@ -2213,8 +2213,9 @@ paths:
         totals: no answer says who voted for what. Without an Authorization header the answer is shared and may be
         up to 30 s old (see the `Cache-Control` rule: the totals, a poll's opening, its end and an admin's close; a
         copy may still show a poll for up to 30 s after its `endsAt` or a close: the vote decides by the server's
-        clock). With an Authorization header the answer is the same, never shared. A per-process cap of reads in
-        flight and a time limit on the read: over either, 503 at once, nothing changed. No rate limit at the
+        clock). With an Authorization header the answer is the same, never shared. Per-process caps of reads in
+        flight (the read the server can share, with no Authorization header and no query, has its own) and a time
+        limit on the read: over either, 503 at once, nothing changed. No rate limit at the
         ingress (as `GET /drops`: the Home reads it on every open). No socket event: read it with the Home's
         lists.
       security: []
@@ -2936,7 +2937,8 @@ paths:
       summary: Make a poll (B34a), a DRAFT until it is opened
       description: >-
         Roles ADMIN, OPS; one admin; audited (`poll.created`: the number of options, `opensAt` and `endsAt`; no
-        text, not even the title or a label). 2–6 options with distinct labels (ignoring case), in the order users
+        text, not even the title or a label). 2–6 options with distinct labels (ignoring case, spacing and
+        look-alike forms: compared after Unicode NFKC, case folding and runs of blanks as one), in the order users
         see them. The title and the labels follow a product name's rules (`POST /admin/products`: one line, no
         blanks at either end, a letter or a digit, no phone numbers, long digit runs, emails, links, contact
         handles or control characters) and are one language, like product names. `opensAt` comes before
@@ -5439,7 +5441,9 @@ components:
             additionalProperties: false
             properties:
               label: { type: string, minLength: 1, maxLength: 120, example: "Galaxy A17 128 GB" }
-          description: In the order users see them; distinct labels (ignoring case)
+          description: >-
+            In the order users see them; distinct labels (ignoring case, spacing and look-alike forms: compared
+            after Unicode NFKC, case folding and runs of blanks as one)
     AdminPoll:
       type: object
       description: >-

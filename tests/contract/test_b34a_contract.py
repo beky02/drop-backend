@@ -89,7 +89,12 @@ def test_the_admin_operations(contract: dict[str, Any]) -> None:
     assert "at most 90 days before it" in contract["paths"]["/admin/polls"]["post"]["description"]
     opened = contract["paths"]["/admin/polls/{pollId}/open"]["post"]
     assert "INVALID_STATE" in opened["responses"]["409"]["description"]
-    assert "audited (`poll.created`" in contract["paths"]["/admin/polls"]["post"]["description"]
+    create = _flat(contract["paths"]["/admin/polls"]["post"]["description"])
+    assert "audited (`poll.created`" in create
+    look_alike = "distinct labels (ignoring case, spacing and look-alike forms: compared after Unicode NFKC"
+    assert look_alike in create  # contract-keeper re-read MINOR: the code's rule (`_distinct_labels`)
+    options = contract["components"]["schemas"]["AdminPollCreate"]["properties"]["options"]["description"]
+    assert look_alike in _flat(options)
 
 
 def test_the_info_rules_name_the_poll(contract: dict[str, Any]) -> None:

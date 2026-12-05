@@ -49,8 +49,10 @@ gate), the contract's `GET /polls/current` and `Poll`.
      `IntegrityError`: unmapped it is a 500. The guard runs before `ON CONFLICT`, so a repeated vote after the end
      is 410, not 409: the contract says so;
    - the answer: `{poll: Poll, choice: {pollId, optionId}}`, the poll as `GET /polls/current` shows it, read in
-     the vote's transaction under the same statement limit as the read (`limit_statements`); `no-store`, never a
-     shared read;
+     the vote's transaction under the read's statement limit, set **after the insert**, right before the
+     answer's read (set earlier it would also cap the insert's lock wait, racing the 2 s `lock_timeout`: B34a
+     concurrency re-read NIT 1), and its 57014 mapped to 503 + `Retry-After: 1` in the route (no global mapping;
+     nothing has committed then); `no-store`, never a shared read;
    - new `ErrorCode`s `ALREADY_VOTED` (409) and `POLL_CLOSED` (410), in the contract and `app/shared/errors.py`;
    - the public nginx template proxies the vote's path with an exact pattern (B34a added only
      `location = /v1/polls/current`; `tests/ingress/test_ingress.py` lists `/v1/polls/{id}/votes` among the edge's

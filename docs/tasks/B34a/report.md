@@ -138,7 +138,21 @@ any way that matters.
   0026's docstring says between drops; `drop_readonly` off `poll_votes`; a poll line in
   `docs/runbooks/db-clock-step.md`.
 
-Re-reads of the fixes: (pending)
+**Re-reads of the fixes (`9c4800b`), each by the same reviewer: every finding closed; no BLOCKER, MAJOR or open
+MINOR.**
+- security-privacy: all 7 closed. New NIT 1 (fixed, `9478c44`): the read decided "storable" from the raw query, the
+  cache from its normalised key, so `?&` was the cache's no-query read but counted on the other cap; the router now
+  asks `normal_query` as the cache does (tested). NIT 2 left: the caps' size is a constant (2), not a setting.
+- contract-keeper: all 13 closed (the 41 → 42 / 230 → 231 counts checked against drop-frontend's 0.13.38 copy,
+  with nothing user-facing added in 0.13.39–0.13.42; the 429's removal consistent and still additive). New MINOR
+  (fixed): the contract's label rule said "ignoring case" while the code also ignores spacing and look-alike forms:
+  both places and the CHANGELOG now say so, pinned. New NITs fixed: "per-process caps" (two) in the operation and
+  the CHANGELOG; the CHANGELOG's long line rewrapped.
+- concurrency-clock: all 12 closed (the three new race tests traced: each forces its overlap; no deadlock). New
+  NITs fixed: B34b's spec sets the answer's statement limit after the insert and maps its 57014 to 503; the
+  boundary tests use `timedelta(hours=2160)`; a bind parameter instead of an interpolated id; the dev-database note
+  in §6. It reminded that the advisory-lock row is in §6/§7 for /pm, not in BACKLOG yet (by design: the board is
+  /pm's at the merge).
 
 ## 5. Deviations from the plan
 - **No ingress rate limit on `GET /polls/current`** (plan D11 said the public reads' per-address limit): security
@@ -168,6 +182,9 @@ Re-reads of the fixes: (pending)
 - **A BACKLOG row (concurrency review MINOR 2):** if votes ever pass ~500 a second, move the poll's row share
   locks to fair advisory locks (`pg_advisory_xact_lock_shared` for votes and the vote guard,
   `pg_advisory_xact_lock` for close and open's ended-poll close): it needs a migration (the guard is 0026's).
+- **A dev database migrated on this branch before `9c4800b`** has 0026's first version (the vote guard reading the
+  clock before its lock, `drop_readonly` reading three `poll_votes` columns): downgrade and upgrade 0026 there
+  (clear `polls` first as the superuser: the downgrade refuses while a poll exists). Staging and main never had it.
 - **Staging deploy:** migrate 0026 first, between drops, then the code (on 0025 `GET /polls/current` and the admin routes would
   fail with 42P01). 0026 creates tables only; its `REFERENCES users` takes a brief lock on `users` (2 s
   `lock_timeout`), so between drops is kindest but not required. Re-import the Postman collection.

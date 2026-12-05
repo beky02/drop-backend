@@ -57,9 +57,9 @@ async def _vote(engine: AsyncEngine, poll_id: str, option_id: str) -> None:
         await vote(conn, poll_id, option_id)
 
 
-async def _count(engine: AsyncEngine, sql: str) -> int:
+async def _count(engine: AsyncEngine, sql: str, params: dict[str, str] | None = None) -> int:
     async with engine.connect() as conn:
-        return int((await conn.execute(text(sql))).scalar_one())
+        return int((await conn.execute(text(sql), params or {})).scalar_one())
 
 
 async def test_two_opens_at_once_leave_one_open(api: ApiRig) -> None:
@@ -143,7 +143,7 @@ async def test_an_open_racing_a_close_of_the_ended_poll_closes_it_once(api: ApiR
     assert closed.status_code in (200, 409), closed.text
     assert await _count(api.engine, "SELECT count(*) FROM audit_log WHERE action = 'poll.closed'") == 1
     statuses = await _count(
-        api.engine, f"SELECT count(*) FROM polls WHERE status = 'CLOSED' AND id = '{ended['id']}'"
+        api.engine, "SELECT count(*) FROM polls WHERE status = 'CLOSED' AND id = :id", {"id": ended["id"]}
     )
     assert statuses == 1
     assert await _count(api.engine, "SELECT count(*) FROM polls WHERE status = 'OPEN'") == 1

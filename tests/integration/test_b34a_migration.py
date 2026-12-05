@@ -185,7 +185,7 @@ ZERO = timedelta(0)
         ("tab\there", ZERO, DAY),
         ("ok", ZERO, ZERO),  # opens_at = ends_at
         ("ok", DAY, ZERO),  # ends before it opens
-        ("ok", ZERO, timedelta(days=90, milliseconds=1)),  # more than 90 days
+        ("ok", ZERO, timedelta(hours=2160, milliseconds=1)),  # more than 90 days of 24 h (0026's 2160 hours)
     ],
 )
 async def test_poll_checks(app_engine: AsyncEngine, title: str, opens: timedelta, ends: timedelta) -> None:
@@ -200,7 +200,7 @@ async def test_poll_checks(app_engine: AsyncEngine, title: str, opens: timedelta
 
 
 async def test_ninety_days_and_120_characters_fit(app_engine: AsyncEngine) -> None:
-    await _draft(app_engine, title="x" * 120, opens_in=timedelta(0), ends_in=timedelta(days=90))
+    await _draft(app_engine, title="x" * 120, opens_in=timedelta(0), ends_in=timedelta(hours=2160))
 
 
 async def test_times_are_kept_to_the_millisecond(app_engine: AsyncEngine) -> None:
