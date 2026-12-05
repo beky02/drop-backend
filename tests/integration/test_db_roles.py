@@ -35,7 +35,7 @@ ALL_TABLES = (
     "polls", "poll_options", "poll_votes",  # B34a (0026)
 )  # fmt: skip
 BY_COLUMN = (  # B09 (0006, 0007): drop_readonly reads these without bodies, references or stored responses
-    "payment_events", "topup_orders", "return_refunds", "settlement_items", "idempotency_keys",
+    "payment_events", "topup_orders", "return_refunds", "settlement_items",
     "webhook_messages",  # B09d (0010): without the digest
     # B10 (0011): a claim's status only, an attempt without its note, an admin key without response or hash
     "prize_claims", "claim_contact_attempts", "admin_idempotency_keys",
@@ -53,6 +53,7 @@ NOT_READ = (
     "otp_numbers", "otp_sends", "signup_tokens",  # B16 (0014): hashes of secrets, a number
     "inbox_notifications", "inbox_outbid_progress",  # B22a (0019): nothing drop_readonly runs needs them
     "poll_votes",  # B34a (0026, security review M1): who voted for what, even by timing, never
+    "idempotency_keys",  # B34b (0027, security review m1): a vote's key row, timed against the live totals
 )  # fmt: skip
 
 
