@@ -659,15 +659,26 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
 - [ ] **B34a** — reviews on `3adda31`, read-only and unloaded: contract-keeper 0 BLOCKER, 1 MAJOR, 4 MINOR, 8 NIT;
   security-privacy 0, 1 MAJOR, 3 MINOR, 3 NIT; concurrency-clock 0, 0, 6 MINOR, 6 NIT; ledger-money not on the panel
   (no money moves). Fixes `9c4800b`, each re-read by its reviewer on `9c4800b`: every finding closed; the re-reads
-  added security NIT 1, a contract-keeper MINOR and NITs, concurrency NITs. Not re-read: `9478c44` (security NIT 1:
-  the read's cap now follows the cache's normalised query, so `?&` counts as the no-query read; tested) and
+  added security NIT 1, a contract-keeper MINOR and NITs, concurrency NITs. Not re-read:
   `b5407b2` (contract-keeper's MINOR: the label rule says spacing and look-alike forms too, in the contract and the
   CHANGELOG, pinned in `test_b34a_contract.py`; "two" caps named; `timedelta(hours=2160)` in the boundary tests; a
-  bind parameter; B34b's statement limit). Runs: `make check` on `3adda31` 5,334 passed, 1 skipped; on `9c4800b`
+  bind parameter; B34b's statement limit). `9478c44` (security NIT 1: the read's cap follows the cache's normalised
+  query) re-read by B34b's security-privacy review on `540b011`: right. Runs: `make check` on `3adda31` 5,334 passed, 1 skipped; on `9c4800b`
   5,337 passed, 1 skipped; on `b5407b2` 5,337 passed, 1 skipped, and the task's slow files re-run on it; slow and
   neighbours by file 322 passed, meta 82, ingress rig 49; contract drift OK; `make golden` no diff. Merged
   `63d452f`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open. Left: concurrency MINOR 2's
   fair locks, security NIT 2, contract NIT 13's rest (§4 No task yet)
+- [ ] **B34b** — reviews on `540b011`, read-only (only `make check` and the slow files by file ran alongside):
+  contract-keeper 0 BLOCKER, 0 MAJOR, 3 MINOR, 7 NIT; concurrency-clock 0, 0, 1 MINOR, 4 NIT; security-privacy 0, 0,
+  1 MINOR, 6 NIT; ledger-money not on the panel (no money moves). Fixes `5927ca5` (security m1: migration 0027, plan
+  D12) and `91033fc`, each re-read by its reviewer on `91033fc`: every MINOR closed, and the re-reads added NITs. Not
+  re-read: `712c93b` (the re-reads' NITs: the invariants README names 0027, the meta test checks the annotation
+  object, a contract line). Runs: `make check` on `540b011` 5,361 passed, 1 skipped; on `91033fc` 5,361 passed,
+  1 skipped; on `712c93b` 5,361 passed, 1 skipped; slow and neighbours by file on `91033fc` 417 passed (21 files:
+  migrations, db roles, B34a's poll suites, the /me suites, rate limits, no-PII logs); ingress rig 59 on `540b011`
+  (template unchanged since); `app/core/polls.py` 100 %; contract drift OK; `make golden` no diff; bandit clean.
+  Merged `2c9ed5b`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER, MAJOR or MINOR open. Left: security
+  NIT 3 (§4 B12b), security NITs 4 and 5, contract-keeper's `PollIdPath` NIT (§4 No task yet)
 ## 2. Waiting on someone outside this repo
 
 - [ ] The owner's admin UI design (3 Dec 2026, to drop-frontend: "do not worry about the admin for now, i will
@@ -1169,7 +1180,25 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `AdminPoll`; labels must differ ignoring case, spacing and look-alike forms. **Types and marks:** types gain the
   four admin paths, `Poll`, `PollOption`, `AdminPollCreate`, `AdminPoll`, the `PollId` parameter; marks unchanged.
   **Deploy:** the read answers on staging only after the owner's redeploy with 0026. /pm tells their PM at the
-  merge — CHANGELOG 0.13.43, B34a report §1, §4 — before their sync (the owner's yes so far covers 0.13.39–0.13.42)
+  merge — CHANGELOG 0.13.43, B34a report §1, §4 — before their sync (the owner's yes,
+  5 Dec 2026: synced with 0.13.44 at the start of F81)
+- [ ] drop-frontend syncs contract 0.13.44 (B34b, merged `2c9ed5b`, after B34a's 0.13.43; additive; no contract-request
+  file: the shapes their PM confirmed at B34a's plan gate, unchanged). The owner's yes, 5 Dec 2026 ("Yes, both"):
+  0.13.43 and 0.13.44 together at the start of F81. **Not types-only:** `POST /polls/{pollId}/votes` is a new
+  user-facing write (tag `polls`, Idempotency-Key): an area with an alias (e.g. `pollVote`), errors `{401:
+  [UNAUTHENTICATED], 403: [CONSENT_REQUIRED, FORBIDDEN], 404: [NOT_FOUND], 409: [ALREADY_VOTED], 410: [POLL_CLOSED],
+  422: [VALIDATION], 429: [RATE_LIMITED], 503: [INTERNAL]}`, a handler (201 `{poll, choice}`, one vote per user, the
+  stored 201 on a replay; the replay print needs the poll id), the 9 coded scenarios, `pollVote:NETWORK` and
+  `pollVote:LOST`; in `contract.test.ts` user-facing operations 42 → 43, coded scenarios 231 → 240, LOST 16 → 17, the
+  writes-with-a-key list gains the vote, and the "answers outside the contract" test needs a `pollId` in `ids` and a
+  `bodyFor` row `{optionId}` (else `/polls//votes`); **the contract's first 410** (check any hand-written status
+  list); `ERROR_CODES` gains `ALREADY_VOTED`, `POLL_CLOSED`; every `Me` fixture gains `openPollChoice` (null by
+  default). **Mini-app (F81):** the Home's vote section: a guest's tap → sign-in (401); no consent → the rules screen
+  (403); 201 → write `poll` over the cached read and `choice` into `Me.openPollChoice`; show a cached choice only
+  when its `pollId` is the shown `Poll.id`; 409 → the choice from `Me.openPollChoice` (read `GET /me` if null or for
+  another poll); 410 → hide that poll's section at once (final). **Types and marks:** the path, `PollChoice`,
+  `Me.openPollChoice`; marks unchanged. **Deploy:** the vote answers on staging only after the owner's redeploy with
+  0026, 0027 and this server. /pm tells their PM at the merge — CHANGELOG 0.13.44, B34b report §1, §4 — F81 can build
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -1963,6 +1992,22 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   has_any_column_privilege('drop_readonly', 'poll_votes', 'SELECT')` must be false. If true: clear `polls` as the
   superuser, downgrade to 0025, upgrade to head. Staging and main never had it — B34a report §6 — before B34b or
   drop-frontend smoke-test polls on that database
+- [ ] **B34b** (merged `2c9ed5b`): `make gate` owed at the owner's word (27 Nov 2026). Expected selection (B13d; DRY=1
+  not run): every perf test (0027 names `idempotency_keys`, in `tools/selection.py` `BID_TABLES`) and a wide slow
+  selection. Ran instead: §1's B34b row. Command: `make gate DIFF=2c9ed5b^1..2c9ed5b`, AC power, `make dev` stopped,
+  alone. B34b's tests also run in the owed full `make verify` (B18's row, the owner's word) — B34b report §3, §6 —
+  before the demo
+- [ ] **B34b** (merged `2c9ed5b`): `make perf AB=main` **owed by B13d alone**, every perf test: 0027 is a column REVOKE
+  on `idempotency_keys` (in `BID_TABLES`); the code touches no perf path (`api.py`, its middlewares,
+  `shared_reads.py`, `ratelimit.py`, `json_body.py` unchanged; the vote uses the `me_writes` bucket). **Reusing the
+  A/B:** B34a's every-perf-test row, the quiet slot's `make perf AB=788b43c` or B12e's run, any of them on main after
+  `2c9ed5b`, covers it; a neutral result closes this row, otherwise `make perf AB=2c9ed5b^1`. AC power, `make dev`
+  stopped, alone, after the gate — B34b report §6 — before the demo
+- [ ] **B34b at its staging deploy** (0.13.44, migration 0027): after B34a's 0026 (row above), migrate 0027 (a column
+  REVOKE from `drop_readonly`: no lock on the table, safe while drops run, any order with the code), then the code.
+  Check: `SELECT has_any_column_privilege('drop_readonly', 'idempotency_keys', 'SELECT')` is false; with a poll open,
+  vote once with a session (Postman or the app): 201 `{poll, choice}`, then `GET /v1/me` shows `openPollChoice` —
+  B34b report §6 — at the next redeploy, before drop-frontend tests F81's vote on staging
 - [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
   checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
   Render's database user (if the pre-deploy stops, stop and ask); the admin API at `drop-staging-admin`'s URL (B28a
@@ -2260,6 +2305,11 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 ### B12b
 
+- [ ] An encoded control character in the path (`%0a`, `%0d`, `%09`, e.g. after `/votes`) passes both the edge's
+  refusal regex (`infra/deploy/nginx/templates/drop-public.conf.template`, the `$request_uri` checks) and the API's
+  (`app/entrypoints/api.py`) to the same handler: add them to both servers' refusal lists, with an ingress test.
+  Harmless today (the same route answers), but it is a change for every path — B34b security-privacy NIT 3 (left),
+  report §6 — with B12b's ingress work
 - [ ] The rate-limit work covers the OTP routes too (`/auth/otp/request`, `/auth/otp/verify`, `/auth/signup`,
   `/handles/check`, `/handles/suggest`), next to B16's own per-number and per-IP caps — plan §5 — take after B16
   merges
@@ -2847,9 +2897,19 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   `guard_poll_vote`, `pg_advisory_xact_lock` for the close and the open's ended-poll close. It needs a new migration
   (the guard is 0026's). B34b already answers an ended poll's votes before any lock — B34a concurrency-clock
   MINOR 2, report §4, §6 — if a load run or the pilot shows votes near that rate
+- [ ] The vote recounts the poll (`app/modules/polls/repo.py`, a `count(*)` per option) on every 201: fine at 10,000
+  votes, untested near 100,000. A perf test at that size first; then, e.g., a per-process copy of the totals at most
+  1 s old plus the voter's own +1 — B34b security-privacy NIT 5 (left), report §6 — if a poll nears ~100,000 votes
+  or a load run shows the vote's 503s
+- [ ] `_cap` (`app/modules/polls/router.py`) passes its own empty parameter set, not the cache entry's normalised
+  parameters (B34a's code; equal today, since the read takes no query) — B34b security-privacy NIT 4 (left), report
+  §6 — the next task that changes the poll read or `app/shared/shared_reads.py`
+- [ ] `PollIdPath` is defined twice (`app/modules/polls/router.py`, `app/modules/admin/polls_router.py`): move it to
+  `app/shared/schemas.py` — B34b contract-keeper NIT (left), report §4 — the next task that changes either router
 - [ ] The TDD has no polls section ("poll" there means the top-up polling; the PRD says nothing either). The sources
   are `docs/tasks/B34/spec.md`, `docs/v3-joint-plan.md` Q4 and `app/modules/polls/README.md` — B34a plan §8 item 3,
-  report §6 — the owner's, with the next TDD edit, best after B34b so it covers the vote too
+  report §6 — the owner's, with the next TDD edit, both halves built (B34b merged
+  `2c9ed5b`): the vote, `Me.openPollChoice` and the first 410 too
 - [ ] `GET /polls/current`'s two per-process caps are a constant (`POLL_READS_MAX_IN_FLIGHT = 2` in
   `app/modules/polls/router.py`), not a setting — B34a security-privacy re-read NIT 2 (left) — if a load run or
   production shows the read's 503s

@@ -4,6 +4,9 @@
 2026): "Yes, start B34", covering both halves. drop-frontend's F81 (the Home's vote section) starts after this part.
 The whole task, its why and its acceptance criteria are in `docs/tasks/B34/spec.md`; this file says which part is
 here and what B34a left in place.
+Done: merged into main `2c9ed5b` (5 Dec 2026): the vote and `Me.openPollChoice`; contract 0.13.44, migration 0027
+(security review m1: `drop_readonly` reads nothing of `idempotency_keys`). `make gate`, `make perf AB=main` (every
+perf test, B13d) and the full `make verify` owed (BACKLOG §3). B35 next, on the owner's go.
 **Depends on:** B34a (migration `0026_polls`, the `polls` module, `GET /polls/current`, contract 0.13.43).
 **Read first:** `docs/tasks/B34/spec.md` (§3, §4, §6; criteria 2, 3, 5), B34a's plan and report
 (`docs/tasks/B34a/`), `app/modules/polls/README.md`, migration `0026_polls` (the vote guard, the keys, the grants),

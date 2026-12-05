@@ -24,33 +24,33 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 5 Dec 2026, main `63d452f` (contract 0.13.43, migration head 0026). B34a merged: the poll tables, admin
-create/open/close and the shared `GET /polls/current`; players see nothing until B34b adds the vote. Not on staging:
-B28b, B33 and B34a wait for your redeploy (staging has everything up to B28a, 4 Dec). M1 built: your AfroMessage
-test send left (B16b). M2: V14 / F11 builds on B26c. M3: B23f (the photo). Before paid production: B20e, P5, KYC.
+Updated 5 Dec 2026, main `2c9ed5b` (contract 0.13.44, migration head 0027). B34b merged: players vote in the open
+poll and see their own choice on `GET /me`; polls are complete. Not on staging: B28b, B33, B34a and B34b wait for your
+redeploy (staging has everything up to B28a, 4 Dec). M1 built: your AfroMessage test send left (B16b). M2: V14 / F11
+builds on B26c. M3: B23f (the photo). Before paid production: B20e, P5, KYC.
 
-- **In flight:** [B34b](B34b/spec.md) — the vote and `Me.openPollChoice`; contract 0.13.44, no migration (S–M,
-  ~1.5 h + gates), started at B34a's merge (your "Yes, start B34" covers it); drop-frontend's F81 starts after it.
-- **Next:** [B35](B35/spec.md) — Telegram sign-in, on your go (L, ~5–6 h: split at its plan gate; you create the
-  bot).
-- **Then:** [B32](B32/spec.md) on your go; [B21j](B21j/spec.md) after your D1; [B12h](B12h/spec.md) after B21j.
+- **In flight:** none
+- **Next:** [B35](B35/spec.md) — Telegram sign-in, on your go (L, ~5–6 h + gates: split at its plan gate, the account
+  and status first, then the bot and webhook; you create the bot before staging).
+- **Then:** [B32](B32/spec.md) on your go (drop-frontend's request 026); [B21j](B21j/spec.md) after your D1;
+  [B12h](B12h/spec.md) after B21j.
 - **Alongside, own session:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks in the invariants
-  (S–M): no migration, contract, perf path or file B34b touches; its gate runs after B34b's.
+  (S–M): no migration, contract or perf path, no file B35 touches (assumed); its gate runs after B35's.
 - **Not to pick yet:** [B23f](B23f/spec.md) — after the media answer. [B12e](B12e/spec.md) — your go for every perf
-  test (it would cover B33's and B34a's owed perf too); [B12f](B12f/spec.md) after it; [B12g](B12g/spec.md) — the
-  timeout value; [B16f](B16f/spec.md) — until B12a or V14 reads delivery state.
-- **Your asks:** (1) Staging redeploy with B28b, B33 and B34a: between drops migrate 0025 then 0026, then the code;
-  re-import the admin Postman collection. (2) Your go for B35 and for B32. (3) B21j's D1. (4) Staging: the gateway's Health Check
-  Path `/livez`?; B25e's deploy steps; the 4 Dec checks. (5) A quiet slot for the owed gates and perf.
+  test (it would cover B33's, B34a's and B34b's owed perf too); [B12f](B12f/spec.md) after it; [B12g](B12g/spec.md) —
+  the timeout value; [B16f](B16f/spec.md) — until B12a or V14 reads delivery state.
+- **Your asks:** (1) Staging redeploy with B28b, B33, B34a and B34b: between drops migrate 0025, 0026, then 0027, then
+  the code; re-import the admin Postman collection. (2) Your go for B35 and for B32. (3) B21j's D1. (4) Staging: the
+  gateway's Health Check Path `/livez`?; B25e's deploy steps; the 4 Dec checks. (5) A quiet slot for the owed gates and perf.
 - **Owed before launch:** §3 — demo: the owed gates (B21d…B31a, B25d–e, B26c, B27c, B12c–d, B16g, B28a, B28b, B33,
-  B34a) and perf (B20b…B31a, B25d–e, B28b, B33, B34a every test), the timed entries (B25, B30, B28b), full verify,
-  rule 2/11, PRD; staging: the smoke checklist, the day-30 Postgres, 0017, 0020–0026; paid production: B20e, KYC;
-  pilot: B18 A/B, B21a knee; launch: B12.
+  B34a, B34b) and perf (B20b…B31a, B25d–e, B28b, B33, B34a and B34b every test), the timed entries (B25, B30, B28b),
+  full verify, rule 2/11, PRD; staging: the smoke checklist, the day-30 Postgres, 0017, 0020–0027; paid production:
+  B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12.
 - **Waiting on others:** drop-frontend: their sync of 0.13.39–0.13.42 (your yes given 5 Dec; at the start of F83,
-  after F78) and of 0.13.43 with 0.13.44 at the start of F81, after B34b (your yes to both, 5 Dec; not types-only: the poll read
-  needs an area in their mocks); their next Vercel deploy
-  after F83 waits on your staging redeploy; their 024 → `in-contract`; F75's merge. Your admin UI design → V14's
-  plan. AfroMessage's sender name → production SMS. The media host → B23f.
+  after F78) and of 0.13.43 with 0.13.44 at the start of F81, which can start now (your yes to both, 5 Dec; not
+  types-only: the poll read and the vote need areas in their mocks); their next Vercel deploy after F83 waits on your
+  staging redeploy; their 024 → `in-contract`; F75's merge. Your admin UI design → V14's plan. AfroMessage's sender
+  name → production SMS. The media host → B23f.
 
 ## Parked
 
