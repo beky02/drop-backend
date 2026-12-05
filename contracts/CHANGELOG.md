@@ -5,7 +5,8 @@ Patch bump (after B25e's 0.13.40). B33 (5 Dec 2026, the V3 Home's small addition
 drop-frontend's PM in the V3 joint plan): **business kits, the winner receipt's player count and entry fee, launch
 mode and each drop's own max spend.** Additive: new response members, a new optional query parameter, new
 optional request members and new enum values. Nothing changes for a client that ignores them; no `ErrorCode`, WS
-event or golden change; migration 0025 (`products.kind`, `products.items`).
+event or golden change; migration 0025 (`products.kind`, `products.items`). One tightening, on an operation the
+mini-app never calls: `POST /admin/products`'s text rules (below).
 - **Business kits.** A prize may be a whole kit to start a small business (a game zone: 2 TVs, 2 PS5s, 4
   controllers), won whole by one winner, with the same rules, money and clock as any drop. New `ProductKind`
   (`PRODUCT` | `KIT`) and `KitItem` (`qty` 1–99, `name` 1–120, one language like product names).
