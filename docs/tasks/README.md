@@ -34,7 +34,9 @@ photo). Before paid production: B20e (top-ups), P5, KYC.
 - **In flight:** none
 - **Next:** [B30a](B30a/spec.md) — why staging's sockets get replaced or slow, measured from drop-frontend's two room
   logs, then a recommendation; no code (S–M, ~1–2 h, no slow gate). Its waits cleared 4 Dec 2026; the demo runs there.
-- **Then:** [B28b](B28b/spec.md) — a request-body cap on Render (staging has no nginx), before a demo with anyone
+- **Then:** [B32](B32/spec.md) — the close and the cancel on the socket with no read per player, from drop-frontend's
+  request 026 (F75, 10,000 players; additive contract, the next free patch; M–L, perf: engine and gateway; the
+  mini-app spreads its reads 0–10 s until then); [B28b](B28b/spec.md) — a request-body cap on Render (staging has no nginx), before a demo with anyone
   outside the team (S–M, perf); [B21j](B21j/spec.md) — the leave's in-progress rule, after D1 and the quiet slot's
   perf (0.13.41); [B12h](B12h/spec.md) — 503s in the contract, after B21j's bump.
 - **Alongside, own session:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks (S–M, ~1–1.5 h +
