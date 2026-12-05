@@ -8,12 +8,12 @@
 - Criterion 4: `DropSummary.maxSpendSantim` = `core.fees.max_spend`; on a drop with its own entry fee and
   ladder it is what a player who joins (through the API) and bids until NO_BIDS_LEFT has spent.
 
-Drops that end close on the helpers' short deadlines (1 s resets), as in the other public-log suites.
+Drops that end are the helpers' (`awarded_drop`, `ran_drop`: their deadlines are listed in
+`tests/meta/timed_in_verify.py`), as in the other public-log suites: this file adds no clock read or deadline.
 """
 
 from __future__ import annotations
 
-import asyncio
 import re
 import uuid
 from collections.abc import AsyncIterator
@@ -27,16 +27,15 @@ from sqlalchemy import text
 
 from app.core.fees import DEFAULT_LADDER_SANTIM, max_spend
 from app.core.money import Santim
-from app.modules.lifecycle.interface import close_due
-from app.shared.db import db_now_ms, snapshot, tx
+from app.shared.db import snapshot, tx
 from app.shared.shared_reads import SharedReadCache
 from tests._api import ApiRig
-from tests._bidders import Bidder, make_bidders, post_bid, start_drop
-from tests._claims import SHORT
+from tests._bidders import Bidder, live_drop, make_bidders, post_bid
+from tests._claims import awarded_drop
 from tests._db import DbUrls
 from tests._drops import insert_drop, insert_product
 from tests._keys import KeySet
-from tests._public_log import log_rig
+from tests._public_log import log_rig, ran_drop
 
 pytestmark = pytest.mark.slow
 
@@ -59,44 +58,9 @@ async def _people(rig: ApiRig, drop: uuid.UUID | None, n: int, **kwargs: Any) ->
     return await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, n, **kwargs)
 
 
-async def _live(
-    rig: ApiRig,
-    product: uuid.UUID,
-    *,
-    entry: int = 0,
-    ladder: tuple[int, ...] = DEFAULT_LADDER_SANTIM,
-    short: bool = True,
-) -> uuid.UUID:
-    """A LIVE drop of `product` (as `tests._bidders.live_drop`, with the product given): 1 s resets and its
-    first deadline 2 s ahead when `short`, else the default phases and 5 minutes."""
-    async with tx(rig.engine) as conn:
-        now = await db_now_ms(conn)
-        kwargs: dict[str, Any] = {"phases": SHORT} if short else {}
-        drop, _ = await insert_drop(
-            conn,
-            product,
-            status="SCHEDULED",
-            entry_fee_santim=entry,
-            ladder=ladder,
-            start_at=now - timedelta(minutes=1),
-            **kwargs,
-        )
-        deadline = timedelta(seconds=2) if short else timedelta(minutes=5)
-        await start_drop(conn, drop, deadline_in=deadline, started_ago=timedelta(minutes=1))
-    return drop
-
-
 async def _bid(rig: ApiRig, who: Bidder, drop: uuid.UUID, n: int) -> None:
     resp = await post_bid(rig.client, who, drop, n)
     assert resp.status_code == 201, resp.text
-
-
-async def _close(rig: ApiRig, drop: uuid.UUID) -> None:
-    for _ in range(100):
-        if (await close_due(rig.engine, drop)).status == "AWARDED":
-            return
-        await asyncio.sleep(0.1)
-    raise AssertionError("the drop didn't close")  # pragma: no cover
 
 
 async def _winner_row(rig: ApiRig, drop: uuid.UUID) -> dict[str, Any]:
@@ -124,15 +88,11 @@ async def _kit_product(rig: ApiRig) -> dict[str, Any]:
 
 # ------------------------------------------------------------------ criterion 1: the winner receipt
 async def test_winner_receipt_adds_up(rig: ApiRig) -> None:
-    """ETB 7 entry + the winner's 3 bids: `entryFeeSantim` + the ledger's BID_DEBITs = `winnerSpentSantim`."""
-    async with tx(rig.engine) as conn:
-        product = await insert_product(conn)
-    drop = await _live(rig, product, entry=700)
-    winner, loser, idle = await _people(rig, drop, 3, entry_fee_santim=700)
-    for n, who in ((1, winner), (1, loser), (2, winner), (2, loser), (3, winner)):
-        await _bid(rig, who, drop, n)
-    await _close(rig, drop)
-    row = await _winner_row(rig, drop)
+    """ETB 7 entry, 3 players, 7 bids round robin (the winner's are bids 1, 4 and 7): `entryFeeSantim` + the
+    ledger's BID_DEBITs = `winnerSpentSantim`."""
+    ran = await ran_drop(rig, bidders=3, bids=7, entry_fee_santim=700)
+    winner = ran.bidders[(7 - 1) % 3]
+    row = await _winner_row(rig, ran.drop_id)
     async with snapshot(rig.engine) as conn:
         bid_fees = -int(
             (
@@ -145,38 +105,26 @@ async def test_winner_receipt_adds_up(rig: ApiRig) -> None:
                 )
             ).scalar_one()
         )
+    assert row["winnerHandle"] == winner.handle
     assert (row["entryFeeSantim"], row["winnerBidsUsed"], bid_fees) == (700, 3, 200 + 300 + 500)
     assert row["entryFeeSantim"] + bid_fees == row["winnerSpentSantim"] == 1700
-    assert row["registeredCount"] == 3  # the idle player counts: a player is a registration
-    assert row["kind"] == "PRODUCT"
-    del idle
+    assert (row["registeredCount"], row["kind"]) == (3, "PRODUCT")
 
 
 async def test_winner_registered_count_is_the_drops(rig: ApiRig) -> None:
     """`registeredCount` counts as `DropSummary.registeredCount`: ACTIVE registrations only (a refunded one
     isn't a player), batched over the page."""
-    async with tx(rig.engine) as conn:
-        product = await insert_product(conn)
-    ended: list[uuid.UUID] = []
-    for players, prefix in ((3, "First"), (2, "Second")):  # each made just before its bids (2 s deadlines)
-        drop = await _live(rig, product)
-        people = await _people(rig, drop, players, prefix=prefix)
-        await _bid(rig, people[0], drop, 1)
-        await _bid(rig, people[1], drop, 1)
-        await _close(rig, drop)
-        ended.append(drop)
-        if prefix == "First":
-            c = people[2]
-    first, second = ended
+    first = await awarded_drop(rig, losers=2, prefix="First")
+    second = await awarded_drop(rig, losers=1, prefix="Second")
     async with tx(rig.engine) as conn:  # an unpaid row turned REFUNDED (the 0003 guard lets a free one go)
         await conn.execute(
             text("UPDATE registrations SET status = 'REFUNDED' WHERE drop_id = :d AND user_id = :u"),
-            {"d": first, "u": c.user_id},
+            {"d": first.drop_id, "u": first.losers[0].user_id},
         )
     rows = (await rig.client.get("/v1/winners")).json()["items"]
     counts = {r["dropId"]: r["registeredCount"] for r in rows}
-    assert counts == {str(first): 2, str(second): 2}
-    for drop in (first, second):
+    assert counts == {str(first.drop_id): 2, str(second.drop_id): 2}
+    for drop in (first.drop_id, second.drop_id):
         detail = (await rig.client.get(f"/v1/drops/{drop}")).json()
         assert detail["registeredCount"] == counts[str(drop)]
         assert all(r["entryFeeSantim"] == detail["entryFeeSantim"] == 0 for r in rows)
@@ -213,13 +161,7 @@ async def test_winners_page_is_still_shared(shared: ApiRig) -> None:
     """Criterion 1, B31: the new members are public, so an anonymous page is shared (and replayed) as before;
     with a token it isn't."""
     rig = shared
-    async with tx(rig.engine) as conn:
-        product = await insert_product(conn)
-    drop = await _live(rig, product, entry=500)
-    a, b = await _people(rig, drop, 2, entry_fee_santim=500)
-    await _bid(rig, a, drop, 1)
-    await _bid(rig, b, drop, 1)
-    await _close(rig, drop)
+    won = await awarded_drop(rig, entry_fee_santim=500)
     first = await rig.client.get("/v1/winners")
     again = await rig.client.get("/v1/winners")
     for resp, replay in ((first, False), (again, True)):
@@ -228,7 +170,7 @@ async def test_winners_page_is_still_shared(shared: ApiRig) -> None:
         assert ("age" in resp.headers) is replay
     (row,) = again.json()["items"]
     assert (row["registeredCount"], row["entryFeeSantim"], row["winnerPhoneMask"]) == (2, 500, None)
-    private = await rig.client.get("/v1/winners", headers={"Authorization": f"Bearer {a.token}"})
+    private = await rig.client.get("/v1/winners", headers={"Authorization": f"Bearer {won.winner.token}"})
     assert private.headers["cache-control"] == "no-store" and private.json() == again.json()
 
 
@@ -260,12 +202,8 @@ async def test_kit_shows_everywhere(rig: ApiRig) -> None:
 
 async def test_kit_winner_row_says_kit(rig: ApiRig) -> None:
     kit = await _kit_product(rig)
-    drop = await _live(rig, uuid.UUID(kit["id"]))
-    a, b = await _people(rig, drop, 2)
-    await _bid(rig, a, drop, 1)
-    await _bid(rig, b, drop, 1)
-    await _close(rig, drop)
-    row = await _winner_row(rig, drop)
+    won = await awarded_drop(rig, product_id=uuid.UUID(kit["id"]))
+    row = await _winner_row(rig, won.drop_id)
     assert (row["kind"], row["category"], row["productName"]) == ("KIT", "GAMING", "Game zone kit")
     assert "items" not in row  # `kind` only: the items are on the drop
 
@@ -346,10 +284,8 @@ async def test_max_spend_on_lists_and_detail(rig: ApiRig) -> None:
 async def test_max_spend_is_the_enforced_cap(rig: ApiRig) -> None:
     """Criterion 4: a drop with its own terms (entry ETB 7, ladder ETB 1 / 1.50 / 2.50). A player joins
     through the API and bids until the server answers NO_BIDS_LEFT: what they spent is the card's figure."""
-    async with tx(rig.engine) as conn:
-        product = await insert_product(conn)
     ladder = (100, 150, 250)
-    drop = await _live(rig, product, entry=700, ladder=ladder, short=False)
+    drop = await live_drop(rig.engine, entry_fee_santim=700, ladder=ladder)
     (player,) = await _people(rig, None, 1, balance_santim=5_000)
     (rival,) = await _people(rig, drop, 1, entry_fee_santim=700, prefix="Rival")
     joined = await rig.client.post(f"/v1/drops/{drop}/registrations", headers=player.headers())

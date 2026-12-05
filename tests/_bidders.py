@@ -73,9 +73,11 @@ async def live_drop(
     deadline_in: timedelta = timedelta(minutes=5),
     started_ago: timedelta = timedelta(minutes=1),
     genesis: bool = True,
+    product_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
+    """B33: `product_id` names the drop's product (a kit made through the admin route); else a new phone."""
     async with tx(engine) as conn:
-        product = await insert_product(conn)
+        product = product_id or await insert_product(conn)
         now = await db_now_ms(conn)
         drop, _ = await insert_drop(
             conn,

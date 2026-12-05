@@ -8,7 +8,6 @@ The pure checks (the kinds, the categories and the kit bounds against the code) 
 
 from __future__ import annotations
 
-import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from datetime import timedelta
@@ -16,14 +15,11 @@ from typing import Any
 
 import pytest
 
-from app.core.fees import DEFAULT_LADDER_SANTIM
-from app.modules.lifecycle.interface import close_due
-from app.shared.db import db_now_ms, tx
+from app.shared.db import tx
 from tests._api import ApiRig
-from tests._bidders import make_bidders, post_bid, start_drop
-from tests._claims import SHORT
+from tests._claims import awarded_drop
 from tests._db import DbUrls
-from tests._drops import insert_drop, insert_product
+from tests._drops import insert_drop
 from tests._keys import KeySet
 from tests._public_log import log_rig
 from tests.contract.test_b05_responses_match_contract import check
@@ -52,29 +48,6 @@ KIT = {
 async def rig(clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str) -> AsyncIterator[ApiRig]:
     async with log_rig(clean_db, telebirr_keys, redis_url) as api:
         yield api
-
-
-async def _won(rig: ApiRig, product: uuid.UUID, entry: int) -> None:
-    async with tx(rig.engine) as conn:
-        now = await db_now_ms(conn)
-        drop, _ = await insert_drop(
-            conn,
-            product,
-            status="SCHEDULED",
-            entry_fee_santim=entry,
-            ladder=DEFAULT_LADDER_SANTIM,
-            phases=SHORT,
-            start_at=now - timedelta(minutes=1),
-        )
-        await start_drop(conn, drop, deadline_in=timedelta(seconds=2), started_ago=timedelta(minutes=1))
-    people = await make_bidders(rig.engine, rig.jwt_keys, rig.settings, drop, 2, entry_fee_santim=entry)
-    for who in people:
-        assert (await post_bid(rig.client, who, drop, 1)).status_code == 201
-    for _ in range(100):
-        if (await close_due(rig.engine, drop)).status == "AWARDED":
-            return
-        await asyncio.sleep(0.1)
-    raise AssertionError("the drop didn't close")  # pragma: no cover
 
 
 async def test_b33_bodies_match_contract(rig: ApiRig, contract: dict[str, Any]) -> None:
@@ -113,10 +86,8 @@ async def test_b33_bodies_match_contract(rig: ApiRig, contract: dict[str, Any]) 
     check(contract, "GET", "/drops", wrong, seen)
     assert wrong.status_code == 422
 
-    async with tx(rig.engine) as conn:
-        plain = await insert_product(conn)
-    await _won(rig, uuid.UUID(kit["id"]), 0)
-    await _won(rig, plain, 1000)
+    await awarded_drop(rig, product_id=uuid.UUID(kit["id"]))  # the listed helpers' deadlines (B13a)
+    await awarded_drop(rig, entry_fee_santim=1000)
     winners = await c.get("/v1/winners")
     check(contract, "GET", "/winners", winners, seen)
     assert {w["kind"] for w in winners.json()["items"]} == {"KIT", "PRODUCT"}

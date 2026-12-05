@@ -43,11 +43,21 @@ class Awarded:
 
 
 async def awarded_drop(
-    rig: ApiRig, *, losers: int = 1, entry_fee_santim: int = 0, prefix: str = "Win", **bidder_kwargs: Any
+    rig: ApiRig,
+    *,
+    losers: int = 1,
+    entry_fee_santim: int = 0,
+    prefix: str = "Win",
+    product_id: uuid.UUID | None = None,
+    **bidder_kwargs: Any,
 ) -> Awarded:
-    """An AWARDED drop: `losers` bid first, the winner bids last."""
+    """An AWARDED drop: `losers` bid first, the winner bids last. B33: `product_id` names its product."""
     drop = await live_drop(
-        rig.engine, phases=SHORT, deadline_in=timedelta(seconds=2), entry_fee_santim=entry_fee_santim
+        rig.engine,
+        phases=SHORT,
+        deadline_in=timedelta(seconds=2),
+        entry_fee_santim=entry_fee_santim,
+        product_id=product_id,
     )
     people = await make_bidders(
         rig.engine,
