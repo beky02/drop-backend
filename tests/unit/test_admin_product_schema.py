@@ -128,6 +128,18 @@ def test_kit_errors_name_the_field(overrides: dict[str, Any], loc: list[str | in
     assert [list(e["loc"]) for e in err.value.errors()] == [loc]
 
 
+def test_a_product_hashes_as_before_b33() -> None:
+    """A retry across the deploy: a PRODUCT body's key hash leaves out the new defaults, so it is the hash the
+    0.13.40 server stored; a kit's keeps them (a kit and a product never share a hash)."""
+    from app.modules.admin.products_router import hashed_body
+
+    plain = hashed_body(_parse())
+    assert "kind" not in plain and "items" not in plain
+    assert hashed_body(_parse(kind="PRODUCT", items=[])) == plain  # sent or not, one request
+    kit = hashed_body(_parse(kind="KIT", items=GAME_ZONE))
+    assert (kit["kind"], kit["items"]) == ("KIT", GAME_ZONE)
+
+
 @pytest.mark.parametrize("category", CATEGORIES)
 def test_every_category(category: str) -> None:
     """Criterion 2c: the five B33 categories with the old ones, for products and kits alike."""

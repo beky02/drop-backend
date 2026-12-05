@@ -56,11 +56,20 @@ def _created_audit(product: CatalogueProduct) -> dict[str, Any]:
     }
 
 
+def hashed_body(body: AdminProductCreateIn) -> dict[str, Any]:
+    """The body as the key's hash reads it. B33: a PRODUCT's `kind` and empty `items` (the defaults) are left
+    out, so a product body hashes as it did before 0.13.41 and a retry across the deploy still replays."""
+    data = body.model_dump(mode="json", by_alias=True)
+    if data["kind"] == "PRODUCT" and not data["items"]:
+        del data["kind"], data["items"]
+    return data
+
+
 @router.post("/products", status_code=201, response_model=AdminProductOut)
 async def create(
     request: Request, body: AdminProductCreateIn, key: IdempotencyKey, admin: CatalogueAdmin
 ) -> JSONResponse:
-    req_hash = request_hash("POST", "/admin/products", body.model_dump(mode="json", by_alias=True))
+    req_hash = request_hash("POST", "/admin/products", hashed_body(body))
     hosts = settings_of(request).image_host_allowlist
     async with tx(engine_of(request)) as conn:
         await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
