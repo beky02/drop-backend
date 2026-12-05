@@ -139,11 +139,14 @@ info:
       body over 16 KiB (16,384 bytes), or over 64 KiB (65,536) on the admin endpoints, is answered 413 `VALIDATION`
       before the token, the Idempotency-Key or the body is checked, so nothing was changed. This holds on any path
       the API's own 404 rules let through, served or not: such a body to a path the API doesn't serve gets this 413,
-      not the 404. The API closes its connection after the answer (`Connection: close`; a proxy in front may keep
-      the client's open). In production the ingress answers first; on staging this is the only problem+json 413. It
-      is the API's own answer, so unlike the ingress's it carries a `detail`, `X-Request-ID`, `X-Server-Time` and,
-      for an allowlisted origin, the CORS headers. The payment webhook keeps its own rule (see its operation: over
-      its size limit, 8 KiB by default, a body is unverified: 400, or 429 over its rate limit).
+      not the 404 (a CORS preflight is answered as a preflight). The API closes its connection after the answer
+      (`Connection: close`; a proxy in front may keep the client's open), and after any other answer it gives
+      without reading a body that was sent (those 404s, a preflight). A client still sending a large body may see
+      the connection reset instead of the 413: a lost answer. In production the ingress answers first; on staging
+      this is the only problem+json 413. It is the API's own answer, so unlike the ingress's it carries a `detail`,
+      `X-Request-ID`, `X-Server-Time` and, for an allowlisted origin, the CORS headers. The payment webhook keeps
+      its own rule (see its operation: over its size limit, 8 KiB by default, a body is unverified: 400, or 429
+      over its rate limit).
     - Server time and CORS (0.13.1): every REST answer from the API carries `X-Server-Time`, the server's clock in
       epoch milliseconds, the same database-clock estimate as the live socket's `serverTime` (the offset for
       countdowns outside the live room: `serverTime − (sentAt + rtt/2)`, from the lowest-round-trip answers, as with

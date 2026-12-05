@@ -539,8 +539,15 @@ TIMED: dict[str, Timed] = {
         "guard",
         "B28b: 5 s for uvicorn to start",
         5000,
-        30.5,
-    ),  # measured (5 Dec 2026, this Mac on AC at load 4-5, 3 runs; a loaded `make verify` owed)
+        42.9,
+    ),  # measured (5 Dec 2026, this Mac on AC at load 4-5, 6 runs; a loaded `make verify` owed)
+    "tests/integration/test_b28b_body_cap_socket.py::test_an_answer_outside_the_cap_closes_on_a_body": Timed(
+        "bound",
+        "B28b (security review m1): the answer within 5 s (a guard's 404, a preflight, the cap's 413 after 17 "
+        "chunks 5 ms apart), then the close within 1 s while the chunks keep coming",
+        5000,
+        126.8,
+    ),  # measured at `_answered_and_closed`: the slowest answer 127 ms of 5 s; the close 1.1 ms of the 1 s asserted
     "tests/integration/test_b28b_body_cap_socket.py::test_length_over_the_cap_is_answered_before_the_body": Timed(
         "bound",
         "B28b: the 413 within 5 s while no body byte has come, then the close within 1 s (against the 5 s "

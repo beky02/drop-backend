@@ -17,6 +17,7 @@ from collections.abc import Iterator
 from typing import Any, cast
 
 import pytest
+import structlog
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
@@ -88,10 +89,12 @@ class _Reader:
         await send({"type": "http.response.body", "body": str(len(body)).encode()})
 
 
-def _scope(path: str = "/v1/support/cases", headers: list[tuple[bytes, bytes]] | None = None) -> Scope:
+def _scope(
+    path: str = "/v1/support/cases", headers: list[tuple[bytes, bytes]] | None = None, method: str = "POST"
+) -> Scope:
     return {
         "type": "http",
-        "method": "POST",
+        "method": method,
         "path": path,
         "raw_path": path.encode(),
         "root_path": "",
@@ -227,6 +230,45 @@ async def test_the_webhook_is_left_to_its_own_rule() -> None:
         reader, client = _Reader(), _Client([b"x" * KIB] * 20)
         assert await _call(_cap(reader), _scope(WEBHOOK, headers), client) == (200, {}, b"20480")
         assert reader.receives == [client.receive]
+
+
+@pytest.mark.parametrize("method", ["GET", "PUT", "DELETE", "PATCH"])
+async def test_another_method_on_the_webhook_path_is_capped(method: str) -> None:
+    """Security review m1: only the webhook's POST reads its own body; another method's 405 would leave a body
+    unread, so it is capped like any path."""
+    reader, client = _Reader(), _Client([b"x" * KIB] * 40)
+    headers = [(b"transfer-encoding", b"chunked")]
+    _assert_413(*await _call(_cap(reader), _scope(WEBHOOK, headers, method), client), PUBLIC)
+    assert client.taken == PUBLIC // KIB + 1 and reader.calls == 0
+
+
+async def test_refusals_are_said_at_most_once_a_minute() -> None:
+    """Security review m3: deployed processes run without uvicorn's access log, so `BodyCap` says its refusals
+    itself, counted, at most once a minute, with the cap only (no address, path or query: rule 11)."""
+    at = [0.0]
+    cap = BodyCap(_Reader(), public_bytes=PUBLIC, admin_bytes=ADMIN, now=lambda: at[0])
+    with structlog.testing.capture_logs() as logs:
+        for when, path in (
+            (0.0, "/v1/support/cases"),
+            (10.0, "/v1/x"),
+            (30.0, "/v1/y"),
+            (61.0, "/v1/admin/drops"),
+        ):
+            at[0] = when
+            size = ADMIN + 1 if "admin" in path else PUBLIC + 1
+            assert (await _call(cap, _scope(path, _length(size)), _Client([])))[0] == 413
+        at[0] = 62.0  # within the minute again: counted, not said
+        assert (
+            await _call(
+                cap, _scope(headers=[(b"transfer-encoding", b"chunked")]), _Client([b"x" * PUBLIC, b"y"])
+            )
+        )[0] == 413
+    said = [entry for entry in logs if entry["event"] == "body_cap.refused"]
+    assert said == [
+        {"event": "body_cap.refused", "log_level": "warning", "refused": 1, "cap": PUBLIC},
+        {"event": "body_cap.refused", "log_level": "warning", "refused": 3, "cap": ADMIN},
+    ]
+    assert cap.unsaid == 1
 
 
 async def test_other_scopes_pass_through() -> None:
@@ -415,6 +457,32 @@ def test_a_path_a_guard_refuses_stays_404(public: TestClient, admin: TestClient)
     ):
         resp = client.post(path, headers=JSON, **_body(ADMIN + 1, "length"))
         assert resp.status_code == 404 and resp.json()["code"] == "NOT_FOUND", path
+
+
+@pytest.mark.parametrize("how", ["length", "chunked"])
+def test_a_refusal_outside_the_cap_closes_when_a_body_was_sent(
+    public: TestClient, admin: TestClient, how: str
+) -> None:
+    """Security review m1: the guards answer outside `BodyCap`, without reading the body, so a request that
+    declared one gets `Connection: close` (else uvicorn reads and drops the rest for as long as it comes)."""
+    for client, path in (
+        (public, "/v1/admin/drops"),
+        (public, "/v1/%61dmin/drops"),
+        (admin, "/v1/support/cases"),
+    ):
+        resp = client.post(path, headers=JSON, **_body(2 * KIB, how))
+        assert resp.status_code == 404 and resp.headers["connection"] == "close", path
+    plain = public.get("/v1/admin/drops")
+    assert plain.status_code == 404 and "connection" not in plain.headers  # nothing to leave unread
+
+
+def test_a_preflight_closes_when_a_body_was_sent(public: TestClient) -> None:
+    """Security review m1: a preflight is answered by CORS, outside `BodyCap`, without reading a body."""
+    asks = {"Origin": ORIGIN, "Access-Control-Request-Method": "POST"}
+    with_body = public.request("OPTIONS", "/v1/support/cases", headers=asks, content=b"x" * KIB)
+    assert with_body.status_code == 200 and with_body.headers["connection"] == "close"
+    plain = public.options("/v1/support/cases", headers=asks)
+    assert plain.status_code == 200 and "connection" not in plain.headers
 
 
 def test_the_webhook_route_keeps_its_answer(public: TestClient) -> None:

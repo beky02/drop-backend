@@ -11,8 +11,11 @@ cap is its second line).
   (65,536) on the admin endpoints, with 413 `VALIDATION` before the token, the Idempotency-Key or the body is checked
   (nothing was changed). It refuses by `Content-Length` or, for a body without one, as soon as the bytes read pass
   the cap. A body of exactly the cap is accepted. This holds on any path the API's own 404 rules let through, so such
-  a body to a path the API doesn't serve gets the 413, not the 404. The API closes its connection after the answer
-  (`Connection: close`; a proxy in front may keep the client's open). In production the ingress answers first; on
+  a body to a path the API doesn't serve gets the 413, not the 404 (a CORS preflight is answered as a preflight).
+  The API closes its connection after the answer (`Connection: close`; a proxy in front may keep the client's
+  open), and after any other answer it gives without reading a body that was sent (its own 404s, a preflight). A
+  client still sending a large body may see the connection reset instead of the 413: a lost answer. In production
+  the ingress answers first; on
   staging the API's is the only problem+json 413. The API's answer has the ingress's `type`, `title`, `status` and
   `code`, and unlike the ingress's it carries a `detail`, `X-Request-ID`, `X-Server-Time` and, for an allowlisted
   origin, the CORS headers. Conventions' "Request bodies are exact" points to it: the 413 comes before the 422 of a

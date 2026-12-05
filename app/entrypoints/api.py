@@ -40,6 +40,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import time
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
@@ -53,6 +54,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.datastructures import Headers
 from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -107,9 +109,11 @@ API_PREFIX = "/v1"
 ADMIN_PREFIX = API_PREFIX + "/admin"
 WEBHOOKS_PREFIX = API_PREFIX + "/webhooks"
 GUARDED_PREFIXES = (ADMIN_PREFIX, WEBHOOKS_PREFIX)  # answer only to their plain spelling (RawPathGuard)
-# B28b: the routes that read and cap their own body (the payment webhook: `WEBHOOK_MAX_BODY_BYTES`, its 400
-# and its evidence, B09d). `BodyCap` leaves them alone; every other path is capped.
+# B28b: the POST routes that read and cap their own body (the payment webhook: `WEBHOOK_MAX_BODY_BYTES`, its
+# 400 and its evidence, B09d). `BodyCap` leaves them alone; every other request is capped, another method on
+# the same path included (security review m1: its 405 would leave the body unread).
 OWN_BODY_CAP: Final = frozenset({WEBHOOKS_PREFIX + "/telebirr/payment"})
+REFUSALS_SAID_EVERY_S: Final = 60.0  # B28b: `body_cap.refused`, at most once a minute per process
 # Cache-Control (B05 plan D12, security review L5): every response is `no-store` unless it is a shared read's
 # anonymous 200, `/config`'s 200 or 304, or the health check. Fails closed: a path we don't recognise is never
 # cached. B18: `GET /config` is `public, max-age=60`, and every cacheable answer varies on `Origin` (a CORS
@@ -186,11 +190,26 @@ def _dot_segment(path: str) -> bool:
     return any(segment in (".", "..") for segment in path.split("/"))
 
 
+def _declares_body(headers: Iterable[tuple[bytes, bytes]]) -> bool:
+    """A `Transfer-Encoding`, or a `Content-Length` that isn't 0: the request says a body follows."""
+    return any(
+        name == b"transfer-encoding" or (name == b"content-length" and value.strip() != b"0")
+        for name, value in headers
+    )
+
+
+def _close_if_unread(scope: Scope) -> dict[str, str] | None:
+    """B28b (security review m1): an answer given without reading a declared body closes the connection, else
+    uvicorn would read and drop the rest for as long as the client sends it."""
+    return {"Connection": "close"} if _declares_body(scope.get("headers", ())) else None
+
+
 async def _refuse(scope: Scope, receive: Receive, send: Send) -> None:
-    """404 for HTTP; for a WebSocket, a close before the handshake (uvicorn answers 403), never a silent
-    return, which uvicorn logs as an error."""
+    """404 for HTTP (closing the connection when a body was sent: it is never read); for a WebSocket, a close
+    before the handshake (uvicorn answers 403), never a silent return, which uvicorn logs as an error."""
     if scope["type"] == "http":
-        await problem_response(ProblemError(ErrorCode.NOT_FOUND, 404))(scope, receive, send)
+        err = ProblemError(ErrorCode.NOT_FOUND, 404)
+        await problem_response(err, headers=_close_if_unread(scope))(scope, receive, send)
     else:
         await send({"type": "websocket.close", "code": 1008})
 
@@ -277,6 +296,14 @@ class GuardedCORSMiddleware(CORSMiddleware):
             return
         await super().__call__(scope, receive, send)
 
+    def preflight_response(self, request_headers: Headers) -> Response:
+        """B28b (security review m1): a preflight is answered here, outside `BodyCap`, without reading a body,
+        so one that declares a body closes the connection after the answer."""
+        response = super().preflight_response(request_headers)
+        if _declares_body((k.encode("latin-1"), v.encode("latin-1")) for k, v in request_headers.items()):
+            response.headers["Connection"] = "close"
+        return response
+
 
 def _too_large(cap: int) -> ASGIApp:
     """The 413: problem+json that quotes no byte of the body; `Connection: close`, since the body wasn't read
@@ -287,8 +314,9 @@ def _too_large(cap: int) -> ASGIApp:
 
 def _framing(scope: Scope) -> tuple[int | None, bool]:
     """The request's first `Content-Length` (None: absent) and whether it frames the body: only one, all
-    digits, and no `Transfer-Encoding` beside it. uvicorn refuses anything else before the app; here anything
-    else means the body is counted."""
+    digits, and no `Transfer-Encoding` beside it. uvicorn's parsers refuse most other spellings before the
+    app, not all (h11 frames a length beside `Transfer-Encoding` by the latter; httptools takes `99999 ` with
+    a trailing space); here any other spelling means the body is counted."""
     length, framed = None, True
     for name, value in scope.get("headers", ()):
         if name == b"content-length":
@@ -303,7 +331,8 @@ def _framing(scope: Scope) -> tuple[int | None, bool]:
 
 async def _read_up_to(receive: Receive, cap: int) -> tuple[list[Message], bool]:
     """The body's messages as they came, to its end or to the first one that takes the bytes past `cap` (True:
-    over). A disconnect ends it too, kept for the app as it came."""
+    over). A disconnect ends it too, kept for the app as it came. That last message is as large as the server
+    read it (up to its read size, 256 KiB with uvloop), held only until the answer."""
     messages: list[Message] = []
     read = 0
     while True:
@@ -346,16 +375,32 @@ class BodyCap:
       the same 413 as one that does.
     """
 
-    def __init__(self, app: ASGIApp, public_bytes: int, admin_bytes: int) -> None:
+    def __init__(
+        self, app: ASGIApp, public_bytes: int, admin_bytes: int, now: Callable[[], float] = time.monotonic
+    ) -> None:
         self.app = app
         self.public_bytes = public_bytes
         self.admin_bytes = admin_bytes
+        self.now = now  # when a refusal was said (`refused`): monotonic, never a deadline
+        self.unsaid = 0  # refusals since the last `body_cap.refused`
+        self.said_at: float | None = None
 
     def cap_of(self, scope: Scope) -> int | None:
         route = _route_path(scope)
-        if route in OWN_BODY_CAP:
+        if scope.get("method") == "POST" and route in OWN_BODY_CAP:
             return None
         return self.admin_bytes if _is_admin(route) else self.public_bytes
+
+    def refused(self, cap: int) -> ASGIApp:
+        """The 413, counted (security review m3: deployed processes run without uvicorn's access log). The
+        count is said at most once a minute per process, with the cap only: no address, path or query (rule
+        11)."""
+        self.unsaid += 1
+        at = self.now()
+        if self.said_at is None or at - self.said_at >= REFUSALS_SAID_EVERY_S:
+            get_logger(__name__).warning("body_cap.refused", refused=self.unsaid, cap=cap)
+            self.said_at, self.unsaid = at, 0
+        return _too_large(cap)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or (cap := self.cap_of(scope)) is None:
@@ -363,14 +408,14 @@ class BodyCap:
             return
         length, framed = _framing(scope)
         if length is not None and length > cap:
-            await _too_large(cap)(scope, receive, send)
+            await self.refused(cap)(scope, receive, send)
             return
         if framed:
             await self.app(scope, receive, send)
             return
         messages, over = await _read_up_to(receive, cap)
         if over:
-            await _too_large(cap)(scope, receive, send)
+            await self.refused(cap)(scope, receive, send)
             return
         await self.app(scope, _replayed(messages, receive), send)
 

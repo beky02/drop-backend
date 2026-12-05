@@ -27,6 +27,7 @@ pytestmark = pytest.mark.slow
 HTTP_IMPLS = ["h11", "httptools"]
 KIB = 1024
 HEAD = "POST /v1/auth/otp/request HTTP/1.1\r\nHost: api\r\nContent-Type: application/json\r\n"
+ORIGIN = "https://app.drop.et"
 
 
 def _app(keys: KeySet) -> FastAPI:
@@ -39,6 +40,7 @@ def _app(keys: KeySet) -> FastAPI:
         admin_jwt_public_key_path=keys.admin_public,
         telebirr_mode="mock",
         telebirr_app_id=APP_ID,
+        cors_origins=ORIGIN,
     )
     resources = AppResources(
         create_engine("postgresql+asyncpg://nobody:x@127.0.0.1:1/none"),  # refused at once
@@ -142,4 +144,35 @@ async def test_a_chunked_body_is_cut_at_the_cap(telebirr_keys: KeySet, http: str
     assert answer.startswith(b"HTTP/1.1 413"), answer
     assert b"connection: close" in answer.lower(), answer
     assert sent[0] > PUBLIC_MAX_BODY_BYTES // KIB  # the answer waited for the bytes past the cap
+    assert closed_after is not None and closed_after < 1.0, closed_after
+
+
+async def _chunks_forever(writer: asyncio.StreamWriter) -> None:
+    while True:
+        writer.write(b"400\r\n" + b"x" * KIB + b"\r\n")
+        await writer.drain()
+        await asyncio.sleep(0.005)
+
+
+@pytest.mark.parametrize("http", HTTP_IMPLS)
+@pytest.mark.parametrize(
+    ("line", "extra", "status"),
+    [
+        ("POST /v1/admin/drops", "", b"404"),  # SurfaceGuard on a public process
+        ("POST /v1/%61dmin/drops", "", b"404"),  # RawPathGuard
+        ("OPTIONS /v1/support/cases", f"Origin: {ORIGIN}\r\nAccess-Control-Request-Method: POST\r\n", b"200"),
+        ("GET /v1/webhooks/telebirr/payment", "", b"413"),  # only the webhook's POST caps its own body
+    ],
+    ids=["surface 404", "spelling 404", "preflight", "webhook GET"],
+)
+async def test_an_answer_outside_the_cap_closes_on_a_body(
+    telebirr_keys: KeySet, http: str, line: str, extra: str, status: bytes
+) -> None:
+    """Security review m1: an answer given without reading the body (a guard's 404, a preflight; the webhook's
+    path answers another method through the cap) closes the socket while a chunked body keeps coming."""
+    head = f"{line} HTTP/1.1\r\nHost: api\r\n{extra}Transfer-Encoding: chunked\r\n\r\n".encode()
+    async with _served(_app(telebirr_keys), http) as port:
+        answer, closed_after = await _answered_and_closed(port, head, _chunks_forever)
+    assert answer.startswith(b"HTTP/1.1 " + status), answer
+    assert b"connection: close" in answer.lower(), answer
     assert closed_after is not None and closed_after < 1.0, closed_after

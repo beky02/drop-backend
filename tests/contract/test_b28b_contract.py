@@ -46,6 +46,11 @@ def test_the_ingress_paragraph_names_the_apis_own_cap(contract_full: dict[str, A
         in info
     )
     assert "(a body over the size cap gets 413 first: see Body size)" in info  # Conventions' bodies rule
+    assert (
+        "and after any other answer it gives without reading a body that was sent (those 404s, a preflight)"
+        in info
+    )
+    assert "A client still sending a large body may see the connection reset instead of the 413" in info
 
 
 def test_the_webhook_keeps_its_400(contract_full: dict[str, Any]) -> None:

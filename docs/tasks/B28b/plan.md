@@ -15,8 +15,9 @@ Idempotency-Key):
   digits, and no `Transfer-Encoding` beside it. uvicorn (h11 and httptools) frames the body by it, so the body can't
   carry more. Bids take this path.
 - Otherwise (chunked, or no `Content-Length`): the body is read here first, to its end or to the first message that
-  takes it past the cap (then 413, `Connection: close`). At most that one message past the cap is read. Read whole,
-  the messages are handed to the app as they came, then the server's own `receive` takes over.
+  takes it past the cap (then 413, `Connection: close`). At most that one message past the cap is read. It is as
+  large as the server read it (up to 256 KiB with uvloop) and held only until the answer. Read whole, the messages
+  are handed to the app as they came, then the server's own `receive` takes over.
 
 ## Decisions (recommended answers taken)
 - **D1, where: a middleware ahead of routing, not `JsonRequest`.** FastAPI reads `request.body()` (not `json()`) for
@@ -41,8 +42,13 @@ Idempotency-Key):
   is nil for a framed body, which goes on untouched.
 - **D5, the answer:** `ProblemError(VALIDATION, 413, "the request body is over <cap> bytes", close=True)` as
   problem+json. It quotes no body byte (review F4's rule). Same `type`, `title`, `status` and `code` as nginx's
-  (`problems.conf`), plus `detail`, `X-Request-ID`, `X-Server-Time`, CORS, and `Connection: close`. No log
-  line: uvicorn's access line records the 413, and a refusal holds nothing worth an alert.
+  (`problems.conf`), plus `detail`, `X-Request-ID`, `X-Server-Time`, CORS, and `Connection: close`. The plan
+  said "no log line: uvicorn's access line records the 413". That was wrong: deployed processes run with
+  `--no-access-log`. Security review m3 is fixed with `body_cap.refused`, a warning at most once a minute per
+  process, with the count and the cap only.
+- **D8 (security review m1): no answer leaves a body unread on a kept connection.** The guards' 404 and a CORS
+  preflight answer outside `BodyCap`; they now carry `Connection: close` when the request declared a body. The
+  webhook is exempt for `POST` only: another method on its path is capped, so its 405 never leaves a body unread.
 - **D6, settings:** `PUBLIC_MAX_BODY_BYTES` (16,384) and `ADMIN_MAX_BODY_BYTES` (65,536), `Field(ge=1024,
   le=1_048_576)`. In staging and production (any env but dev and test: fail closed) each must be exactly the
   contract's number:
