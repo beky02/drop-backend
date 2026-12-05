@@ -591,8 +591,9 @@ def test_every_keyed_route_documents_its_in_progress_503(contract_full: Doc) -> 
     }
     assert key_busy == keyed - set(OWN_IN_PROGRESS_RULE)
     # the 16 served by B21e's helper (the photo consent since B23c, 0.13.30), the postpone (B25), the
-    # product create (B29, 0.13.33) and the poll's create, open and close (B34a, 0.13.43)
-    assert len(key_busy) == 21
+    # product create (B29, 0.13.33), the poll's create, open and close (B34a, 0.13.43) and the vote (B34b,
+    # 0.13.44)
+    assert len(key_busy) == 22
     described = _find(contract_full, ("components", "responses", "KeyBusy"))
     assert "Idempotency-Key is still in progress" in described["description"]
     assert "Retry-After" in described["headers"]
