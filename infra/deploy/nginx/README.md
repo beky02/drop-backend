@@ -50,9 +50,10 @@ at it; the rest needs the API's cooperation (`TRUSTED_PROXY_IPS` = that LB).
 
 1. **Deny by default.** Serve only the public prefixes (`/v1/auth/telebirr`, `/v1/auth/refresh`, `/v1/me`,
    `/v1/drops`, `/v1/wallet`, `/v1/awards/`, `/v1/support/cases`, `/v1/public/`, `/v1/live/ticket`, `/v1/live`,
-   `/v1/winners`, `/v1/config`, `/v1/webhooks/telebirr/payment`, and since B23e the phone login's exact paths
+   `/v1/winners`, `/v1/config`, `/v1/webhooks/telebirr/payment`, since B23e the phone login's exact paths
    `/v1/auth/otp/request`, `/v1/auth/otp/verify`, `/v1/auth/signup`, `/v1/auth/logout`, `/v1/handles/check`,
-   `/v1/handles/suggest`), matched on the **normalised** path. `/v1/admin` is never one of them, nor `/d/` or
+   `/v1/handles/suggest`, and since B34a the exact path `/v1/polls/current`; B34b adds the vote's), matched on
+   the **normalised** path. `/v1/admin` is never one of them, nor `/d/` or
    `/v1/share/` (the share host's).
 2. **Refuse** an encoded `/`, `.`, `\` or NUL (`%2F`, `%2E`, `%5C`, `%00`, any case), `//`, a `.` or `..`
    segment, and a `#`, in the path: 400. An LB that matches on the normalised path but forwards the path as
@@ -68,7 +69,8 @@ at it; the rest needs the API's cooperation (`TRUSTED_PROXY_IPS` = that LB).
 5. **WebSockets on `/v1/live`:** the upgrade headers, and an idle timeout above uvicorn's 20 s ping (60 s here).
    A per-address cap on sockets at once (generous).
 6. **Public log reads** (`GET /v1/drops/{id}/bids`, `/v1/public/*`, and since B23a `GET /v1/winners`): a
-   per-address rate limit. Never on `POST /v1/drops/{id}/bids`. `/v1/winners` carries a free-text `?q=` that
+   per-address rate limit. Never on `POST /v1/drops/{id}/bids`, nor on `GET /v1/polls/current` (B34a: read on
+   every Home open, like `/v1/drops`; the API keeps a shared copy for 30 s and caps its own reads). `/v1/winners` carries a free-text `?q=` that
    people may fill with a phone number: its error log is `emerg` only (an upstream error line quotes the
    request), and the access log has the path without the query.
 7. **The webhook path** takes telebirr's addresses only.

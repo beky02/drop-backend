@@ -1,10 +1,11 @@
 """SQL for `polls`, `poll_options` and `poll_votes` (owned here, migration 0026). Fixed statements only
 (B608).
 
-Every time is the database clock: the current poll is chosen by `clock_timestamp()` read once per statement (a
-materialised CTE, so one statement never sees two clocks), and `guard_poll` stamps `opened_at` / `closed_at`
-itself. Counts are one grouped read per option: an index-only scan of `poll_votes (poll_id, option_id)` (plan
-D3). No statement here reads or returns a voter's id.
+Every time is the database clock: the current poll is chosen by `clock_timestamp()` read once per statement
+(a materialised CTE, so one statement never sees two clocks); an open passes its one post-lock reading
+(`:now`) to both of its checks; `guard_poll` stamps `opened_at` / `closed_at` itself. Counts are one grouped
+read per option: an index-only scan of `poll_votes (poll_id, option_id)` (plan D3). No statement here reads or
+returns a voter's id.
 """
 
 from __future__ import annotations
@@ -48,16 +49,15 @@ _SET_STATUS: Final = text(
     "UPDATE polls SET status = :status WHERE id = :id "
     "RETURNING id, title, status, opens_at, ends_at, opened_at, closed_at, created_by, created_at"
 )
-# An OPEN poll whose end has passed by the database clock (plan D5): `guard_poll` closes it at its `ends_at`
+# An OPEN poll whose end has passed by the open's own clock read (plan D5; `:now`, read after the target's
+# lock, so it and `_OPEN_NOW` see one instant: concurrency review NIT 1); `guard_poll` closes it at its end
 _CLOSE_ENDED: Final = text(
-    "WITH c AS MATERIALIZED (SELECT clock_timestamp() AS now) "
-    "UPDATE polls p SET status = 'CLOSED' FROM c WHERE p.status = 'OPEN' AND p.ends_at <= c.now "
+    "UPDATE polls p SET status = 'CLOSED' WHERE p.status = 'OPEN' AND p.ends_at <= :now "
     "RETURNING p.id, p.title, p.status, p.opens_at, p.ends_at, p.opened_at, p.closed_at, p.created_by, "
     "p.created_at"
 )
 _OPEN_NOW: Final = text(
-    "WITH c AS MATERIALIZED (SELECT clock_timestamp() AS now) "
-    "SELECT p.id FROM polls p, c WHERE p.status = 'OPEN' AND c.now < p.ends_at AND p.id <> :id"
+    "SELECT p.id FROM polls p WHERE p.status = 'OPEN' AND :now < p.ends_at AND p.id <> :id"
 )
 _STATEMENT_TIMEOUT: Final = text("SELECT set_config('statement_timeout', :ms, true)")
 
@@ -106,13 +106,13 @@ async def set_status(conn: AsyncConnection, poll_id: uuid.UUID, status: str) -> 
     return (await conn.execute(_SET_STATUS, {"status": status, "id": poll_id})).one()
 
 
-async def close_ended(conn: AsyncConnection) -> list[Row[Any]]:
-    return list((await conn.execute(_CLOSE_ENDED)).all())
+async def close_ended(conn: AsyncConnection, now: datetime) -> list[Row[Any]]:
+    return list((await conn.execute(_CLOSE_ENDED, {"now": now})).all())
 
 
-async def another_open(conn: AsyncConnection, poll_id: uuid.UUID) -> bool:
-    """Another poll is OPEN and not ended by the database clock."""
-    return (await conn.execute(_OPEN_NOW, {"id": poll_id})).first() is not None
+async def another_open(conn: AsyncConnection, poll_id: uuid.UUID, now: datetime) -> bool:
+    """Another poll is OPEN and not ended at `now` (the database clock, read by the caller)."""
+    return (await conn.execute(_OPEN_NOW, {"id": poll_id, "now": now})).first() is not None
 
 
 async def limit_statements(conn: AsyncConnection, timeout_ms: int) -> None:

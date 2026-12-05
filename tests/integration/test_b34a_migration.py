@@ -104,6 +104,19 @@ async def test_a_poll_past_its_end_is_never_opened(app_engine: AsyncEngine, clea
     assert state == "23514" and "past its end" in message
 
 
+async def test_a_poll_s_birth_is_the_database_clock(app_engine: AsyncEngine) -> None:
+    """Concurrency review NIT 3: `created_at` orders `GET /admin/polls`; the insert's own value is ignored."""
+    before = await _now(app_engine)
+    sql = (
+        "INSERT INTO polls (id, title, opens_at, ends_at, created_by, created_at) VALUES (:id, 'x', "
+        "date_trunc('milliseconds', now()), date_trunc('milliseconds', now()) + interval '1 day', :by, "
+        "'2001-01-01T00:00:00Z')"
+    )
+    poll_id = uuid7()
+    await _run(app_engine, sql, {"id": poll_id, "by": uuid7()})
+    assert (await _row(app_engine, poll_id)).created_at >= before
+
+
 async def test_a_draft_can_be_set_aside(app_engine: AsyncEngine) -> None:
     poll_id, _ = await _draft(app_engine)
     await _run(app_engine, "UPDATE polls SET status = 'CLOSED' WHERE id = :id", {"id": poll_id})
@@ -332,13 +345,12 @@ async def test_the_app_updates_a_poll_s_status_only(migrator_engine: AsyncEngine
     assert app == {("polls", "status", "UPDATE")}
 
 
-async def test_drop_readonly_counts_votes_but_never_sees_who(readonly_engine: AsyncEngine) -> None:
+async def test_drop_readonly_never_reads_votes(readonly_engine: AsyncEngine) -> None:
+    """Security review M1: no column of `poll_votes` (a vote's time, matched with the `idempotency_keys` row
+    of the same transaction, would name the voter); the polls and their options are readable."""
     async with readonly_engine.connect() as conn:
-        await conn.execute(
-            text("SELECT poll_id, option_id, created_at, count(*) FROM poll_votes GROUP BY 1, 2, 3")
-        )
         await conn.execute(text("SELECT * FROM polls, poll_options LIMIT 1"))
-    for column in ("user_id", "*"):
+    for column in ("user_id", "created_at", "poll_id, option_id", "count(*)", "*"):
         with pytest.raises(DBAPIError, match="permission denied"):
             async with readonly_engine.connect() as conn:
                 await conn.execute(text(f"SELECT {column} FROM poll_votes"))

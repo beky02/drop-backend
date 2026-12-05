@@ -13,8 +13,11 @@ from typing import Any, cast
 import httpx
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import text
 
 from app.core.hashchain import iso_ms
+from app.modules.polls import repo, service
+from app.modules.polls.router import POLL_READS_MAX_IN_FLIGHT
 from app.shared.ratelimit import InFlightCap
 from app.shared.shared_reads import SharedReadCache
 from tests._api import ApiRig, start_api, stop_api
@@ -111,24 +114,54 @@ async def test_current_is_the_same_with_or_without_a_token(api: ApiRig) -> None:
         assert with_token.headers["vary"] == "Authorization, Origin"
 
 
-async def test_a_poll_with_six_options_and_a_null_answer_are_shared(api: ApiRig) -> None:
+async def test_six_options_share_100(api: ApiRig) -> None:
     labels = [{"label": f"Prize {n}"} for n in range(1, 7)]
     await open_new_poll(api, options=labels)
     await votes(api.engine, (await _poll(api))["id"], [1, 1, 1, 1, 1, 1])
     assert [o["percent"] for o in (await _poll(api))["options"]] == [17, 17, 17, 17, 16, 16]
 
 
+def _busy(resp: httpx.Response) -> None:
+    assert resp.status_code == 503 and resp.json()["code"] == "INTERNAL", resp.text
+    assert resp.headers["retry-after"] == "1" and resp.headers["cache-control"] == "no-store"
+
+
 async def test_the_read_is_capped_per_process(api: ApiRig) -> None:
-    """Plan D3: a token's read isn't served from the cache, so the route has `/winners`' cap: over it, 503 at
-    once, nothing changed."""
+    """Plan D3, security review m1: two caps. A read that bypasses the cache (a token, any query) never
+    takes the slot of the read the cache can keep (no token, no query), and the other way round; over its cap,
+    503 at once, nothing changed."""
     app = cast(Any, api.client._transport).app  # the ASGI app the rig drives
-    cap = InFlightCap(1)
-    app.state.polls_in_flight = cap
-    async with cap.slot():
-        busy = await api.client.get(PATH)
-    assert busy.status_code == 503 and busy.json()["code"] == "INTERNAL"
-    assert busy.headers["retry-after"] == "1" and busy.headers["cache-control"] == "no-store"
+    session = await api.consented_session()
+    shared, other = InFlightCap(POLL_READS_MAX_IN_FLIGHT), InFlightCap(POLL_READS_MAX_IN_FLIGHT)
+    app.state.polls_shared_in_flight, app.state.polls_other_in_flight = shared, other
+    async with other.slot(), other.slot():  # a bypass flood holds every "other" slot
+        _busy(await api.client.get(PATH, headers=api.bearer(session)))
+        _busy(await api.client.get(PATH + "?x=1"))
+        _busy(await api.client.get(PATH, headers={"Authorization": "Bearer junk"}))
+        assert (await api.client.get(PATH)).status_code == 200  # the Home's own read still goes through
+    async with shared.slot(), shared.slot():
+        _busy(await api.client.get(PATH))
+        assert (await api.client.get(PATH, headers=api.bearer(session))).status_code == 200
     assert (await api.client.get(PATH)).status_code == 200
+
+
+async def test_a_slow_read_is_503(api: ApiRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Contract-keeper MINOR 3, security review m3: past the read's statement time limit, 503 +
+    `Retry-After: 1` (nothing was changed), never a 500; the pooled connection keeps its own setting after."""
+    await open_new_poll(api)
+    monkeypatch.setattr(service, "READ_TIMEOUT_MS", 1)
+    real = repo.current
+
+    async def slow(conn: Any) -> Any:
+        await conn.execute(text("SELECT pg_sleep(0.2)"))
+        return await real(conn)
+
+    monkeypatch.setattr(repo, "current", slow)
+    _busy(await api.client.get(PATH))
+    monkeypatch.undo()
+    async with api.engine.connect() as conn:
+        assert (await conn.execute(text("SHOW statement_timeout"))).scalar_one() == "0"
+    assert (await _poll(api)) is not None
 
 
 # ------------------------------------------------------------------ the shared copy (cache on)

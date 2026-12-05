@@ -8,7 +8,7 @@
   (positions are the poll's order), so the same counts always give the same shares.
 - **Status** (`status_at`): a poll is DRAFT, OPEN or CLOSED (`polls.status`). An OPEN poll is closed from
   its `ends_at` on, with no job (plan D5): the public read and the vote both decide by the database clock.
-  `is_current` is what `GET /polls/current` shows: an OPEN poll before its end.
+  `is_current` is what `GET /polls/current` shows: an OPEN poll from its `opens_at` until before its end.
 """
 
 from __future__ import annotations
@@ -60,6 +60,8 @@ def status_at(status: PollStatus, *, ends_at_ms: int, now_ms: int) -> PollStatus
     return status
 
 
-def is_current(status: PollStatus, *, ends_at_ms: int, now_ms: int) -> bool:
-    """`GET /polls/current` shows it: OPEN, and before its end by the database clock."""
-    return status_at(status, ends_at_ms=ends_at_ms, now_ms=now_ms) == "OPEN"
+def is_current(status: PollStatus, *, opens_at_ms: int, ends_at_ms: int, now_ms: int) -> bool:
+    """`GET /polls/current` shows it (and B34b takes votes for it): OPEN and `opens_at <= now < ends_at` by
+    the database clock, as `modules/polls`' read and 0026's vote guard decide."""
+    require_int(opens_at_ms, "opens_at_ms")
+    return status_at(status, ends_at_ms=ends_at_ms, now_ms=now_ms) == "OPEN" and opens_at_ms <= now_ms

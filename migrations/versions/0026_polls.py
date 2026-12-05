@@ -7,18 +7,19 @@ Create Date: 2026-12-05
 0001–0025 are committed, so they are never edited (CLAUDE.md). Every database rule both halves of B34 need is
 here: B34b (the vote) has no migration.
 
-- **`polls`**: a title (1–120 characters, one line), `opens_at` < `ends_at` (at most 90 days apart), a status
-  (DRAFT, OPEN, CLOSED = `core.polls.STATUSES`), `opened_at` / `closed_at` stamped by the database clock, the
-  admin who made it (`created_by`: an admin id, as `admin_approvals` keeps it; admins aren't users) and
-  `created_at`.
+- **`polls`**: a title (1–120 characters, one line), `opens_at` < `ends_at` (at most 2,160 hours apart: 90
+  days of 24 hours whatever the session's time zone, security review n1), a status (DRAFT, OPEN, CLOSED =
+  `core.polls.STATUSES`), `opened_at` / `closed_at` stamped by the database clock, the admin who made it
+  (`created_by`: an admin id, as `admin_approvals` keeps it; admins aren't users) and `created_at`.
   - **`polls_one_open`**: a unique index on a constant over the OPEN rows, so at most one poll is OPEN; of two
     opens at once the second gets 23505 (the route answers 409).
   - **`guard_poll`** (BEFORE INSERT, UPDATE or DELETE): a poll is born a DRAFT and never removed; its title,
     times, author and birth never change; its status moves DRAFT → OPEN (only while `clock_timestamp() <
     ends_at`), DRAFT → CLOSED or OPEN → CLOSED, and nothing else (an update that doesn't move it is refused
-    too). It stamps the times itself: `opened_at` = the database clock on opening, `closed_at` = the earlier
-    of the database clock and `ends_at` on closing (an open poll past its end closes at its end). So
-    `drop_app` updates `status` only (its one column grant). No truncate either.
+    too). It stamps the times itself, each from one clock read after the row's lock (the UPDATE locks the
+    row before a BEFORE ROW trigger runs): `opened_at` = the database clock on opening, `closed_at` = the
+    earlier of the database clock and `ends_at` on closing (an open poll past its end closes at its end), and
+    `created_at` on insert. So `drop_app` updates `status` only (its one column grant). No truncate either.
 - **`poll_options`**: a label (1–120 characters, one line) at a position 1–6, unique per poll; `(poll_id, id)`
   is unique, the target of the votes' composite key. **Insert-only** (`forbid_mutation`, as 0001's append-only
   tables, and no truncate), and **`guard_poll_option`** (BEFORE INSERT) takes options only into a DRAFT poll
@@ -28,17 +29,24 @@ here: B34b (the vote) has no migration.
   needs (B34b). **FOREIGN KEY (poll_id, option_id) → poll_options (poll_id, id)**: an option of another poll
   is 23503. The index on (poll_id, option_id) makes the count of each option an index-only scan (plan D3).
   **Insert-only** (`forbid_mutation` for UPDATE and DELETE, no truncate: rule 4's pattern).
-  **`guard_poll_vote`** (BEFORE INSERT) is the vote's backstop: refused (55000,
-  `object_not_in_prerequisite_state`) unless the poll is OPEN and `opens_at <= clock_timestamp() < ends_at`,
-  with the poll row `FOR SHARE` (an admin's close waits for the vote, or the vote sees the close);
-  `created_at` is the database clock, whatever the insert says.
+  **`guard_poll_vote`** (BEFORE INSERT) is the vote's backstop: it takes the OPEN poll's row `FOR SHARE` (an
+  admin's close waits for the vote, or the vote sees the close), then reads the clock (after the lock: rule 2,
+  concurrency review MINOR 1), and refuses (55000, `object_not_in_prerequisite_state`) unless
+  `opens_at <= clock_timestamp() < ends_at`; `created_at` is that clock, whatever the insert says. Row share
+  locks let a stream of votes keep an admin's close or open waiting (its 2 s `lock_timeout`, then 503: retry):
+  fine at the vote rates expected; past ~500 votes a second, fair advisory locks would need a new migration
+  (concurrency review MINOR 2, a BACKLOG row).
 - **Grants:** `drop_app` SELECT, INSERT on the three tables and UPDATE (status) on `polls`, nothing else (no
-  DELETE, no TRUNCATE). `drop_readonly` reads `polls` and `poll_options`, and `poll_votes` without `user_id`
-  (counts, never who voted for what: rule 11).
-- **Locks:** three new tables; `REFERENCES users` takes a brief SHARE ROW EXCLUSIVE on `users` (an empty
-  table: no scan), bounded by a 2 s `lock_timeout` (55P03: retry). No table the bid transaction writes is
-  altered. `users` is in `tools/selection.py` `BID_TABLES`, so the gate runs every perf test for this revision
-  (owed, BACKLOG §3).
+  DELETE, no TRUNCATE). `drop_readonly` reads `polls` and `poll_options`, and **nothing of `poll_votes`**
+  (security review M1: a vote's time to the millisecond, matched with the `idempotency_keys` row B34b's vote
+  stores in the same transaction, would name the voter; rule 11). Totals come from the API.
+- **Locks: apply it between drops** (as 0021–0025; concurrency review NIT 4). Three new tables;
+  `REFERENCES users` takes a brief SHARE ROW EXCLUSIVE on `users` (an empty table: no scan), bounded by a 2 s
+  `lock_timeout` (55P03: retry). While it waits, writes to `users` queue behind it, the join's first-time
+  entry-fee tick among them, which runs with a LIVE drop's row held: bids could wait that long. No table the
+  bid transaction writes is altered. `users` is in `tools/selection.py` `BID_TABLES`, so the gate runs every
+  perf test for this revision (owed, BACKLOG §3). Deploy: migrate first, then the code (on 0025 the routes
+  fail with 42P01).
 - **Downgrade** refuses (23001 `restrict_violation`) while any poll exists: its record and votes would be
   lost. Otherwise it drops the three tables and the three functions. The code before B34a runs on 0026
   unchanged (it never reads these tables): roll the code back first, then downgrade.
@@ -61,7 +69,7 @@ depends_on: str | Sequence[str] | None = None
 STATUSES: Final = ("DRAFT", "OPEN", "CLOSED")  # = core.polls.STATUSES
 TEXT_MAX: Final = 120  # a title's and a label's (the admin schema's `Name`)
 MAX_OPTIONS: Final = 6  # = core.polls.MAX_OPTIONS
-MAX_SPAN: Final = "90 days"  # opens_at → ends_at (plan D7)
+MAX_SPAN: Final = "2160 hours"  # opens_at → ends_at: 90 days of 24 h (plan D7; no time-zone day arithmetic)
 INSERT_ONLY: Final = ("poll_options", "poll_votes")
 FUNCTIONS: Final = ("guard_poll", "guard_poll_option", "guard_poll_vote")
 # One line, no control character (C0, DEL, C1, U+2028/9): the regex engine reads the `\xHH` / `\uHHHH` escapes
@@ -101,11 +109,14 @@ UPGRADE: Final = (
     """
     CREATE FUNCTION guard_poll() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+    DECLARE
+      v_now timestamptz;
     BEGIN
       IF TG_OP = 'INSERT' THEN
         IF NEW.status <> 'DRAFT' OR NEW.opened_at IS NOT NULL OR NEW.closed_at IS NOT NULL THEN
           RAISE EXCEPTION 'a poll is made a DRAFT' USING ERRCODE = 'check_violation';
         END IF;
+        NEW.created_at := date_trunc('milliseconds', clock_timestamp());
         RETURN NEW;
       END IF;
       IF TG_OP = 'DELETE' THEN
@@ -115,15 +126,16 @@ UPGRADE: Final = (
          IS DISTINCT FROM (OLD.id, OLD.title, OLD.opens_at, OLD.ends_at, OLD.created_by, OLD.created_at) THEN
         RAISE EXCEPTION 'a poll''s title and times never change' USING ERRCODE = 'check_violation';
       END IF;
+      v_now := clock_timestamp();  -- one read, after the row's lock
       IF OLD.status = 'DRAFT' AND NEW.status = 'OPEN' THEN
-        IF clock_timestamp() >= OLD.ends_at THEN
+        IF v_now >= OLD.ends_at THEN
           RAISE EXCEPTION 'a poll past its end is never opened' USING ERRCODE = 'check_violation';
         END IF;
-        NEW.opened_at := date_trunc('milliseconds', clock_timestamp());
+        NEW.opened_at := date_trunc('milliseconds', v_now);
         NEW.closed_at := NULL;
       ELSIF OLD.status IN ('DRAFT', 'OPEN') AND NEW.status = 'CLOSED' THEN
         NEW.opened_at := OLD.opened_at;
-        NEW.closed_at := date_trunc('milliseconds', least(clock_timestamp(), OLD.ends_at));
+        NEW.closed_at := date_trunc('milliseconds', least(v_now, OLD.ends_at));
       ELSE
         RAISE EXCEPTION 'a poll moves DRAFT -> OPEN -> CLOSED, or DRAFT -> CLOSED, only'
           USING ERRCODE = 'check_violation';
@@ -173,12 +185,14 @@ UPGRADE: Final = (
     CREATE FUNCTION guard_poll_vote() RETURNS trigger
     LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
     DECLARE
-      v_now timestamptz := clock_timestamp();
+      v_opens timestamptz;
+      v_ends timestamptz;
+      v_now timestamptz;
     BEGIN
-      PERFORM 1 FROM public.polls
-        WHERE id = NEW.poll_id AND status = 'OPEN' AND opens_at <= v_now AND v_now < ends_at
-        FOR SHARE;
-      IF NOT FOUND THEN
+      SELECT opens_at, ends_at INTO v_opens, v_ends FROM public.polls
+        WHERE id = NEW.poll_id AND status = 'OPEN' FOR SHARE;
+      v_now := clock_timestamp();  -- after the lock (rule 2)
+      IF v_ends IS NULL OR NOT (v_opens <= v_now AND v_now < v_ends) THEN
         RAISE EXCEPTION 'the poll is not open for votes' USING ERRCODE = 'object_not_in_prerequisite_state';
       END IF;
       NEW.created_at := date_trunc('milliseconds', v_now);
@@ -203,8 +217,7 @@ UPGRADE: Final = (
     "REVOKE ALL ON polls, poll_options, poll_votes FROM PUBLIC",
     "GRANT SELECT, INSERT ON polls, poll_options, poll_votes TO drop_app",
     "GRANT UPDATE (status) ON polls TO drop_app",
-    "GRANT SELECT ON polls, poll_options TO drop_readonly",
-    "GRANT SELECT (poll_id, option_id, created_at) ON poll_votes TO drop_readonly",
+    "GRANT SELECT ON polls, poll_options TO drop_readonly",  # never poll_votes (security review M1)
 )
 
 _NO_POLLS: Final = """

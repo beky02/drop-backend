@@ -3,8 +3,8 @@
 ## 0.13.43 — 2026-12-05
 Patch bump (after B28b's 0.13.42). B34a (5 Dec 2026; the V3 Home's "You pick the next prize", the owner's "lets have
 the vote"; shapes sent to drop-frontend's PM at the plan gate): **the current poll, a shared public read, and the
-admin routes that make, open and close polls.** Additive: one public operation, four admin operations, four schemas
-and a `polls` tag; text in three info rules. No `ErrorCode`, WS event or golden change; migration 0026 (`polls`,
+admin routes that make, open and close polls.** Additive: one public operation, four admin operations, four schemas,
+a `PollId` path parameter and a `polls` tag; text in two info rules. No `ErrorCode`, WS event or golden change; migration 0026 (`polls`,
 `poll_options`, `poll_votes`). The vote and the voter's choice come in B34b (0.13.44): F81 builds against that.
 - **`GET /polls/current`** (public, `security: []`, tag `polls`): always a 200 `{poll: Poll | null}`. A poll is
   current while staff have opened it and the server's clock is in [`opensAt`, `endsAt`): not shown before it opens,
@@ -14,25 +14,31 @@ and a `polls` tag; text in three info rules. No `ErrorCode`, WS event or golden 
     largest remainder; ties to the larger count, then the earlier option), all 0 with none. `title` and `label` are
     one language (English by default), like product names.
   - Totals only: no answer says who voted for what.
-  - A per-process cap of reads in flight and a time limit on the read (503 + `Retry-After`, as `GET /winners`).
+  - A per-process cap of reads in flight and a time limit on the read (503 + `Retry-After`, as `GET /winners`). No
+    rate limit at the ingress (as `GET /drops`: the Home reads it on every open, and carrier NAT puts many people
+    behind one address), so the operation declares no 429.
 - **The `Cache-Control` rule:** `GET /polls/current` is a sixth shared read, N = 30 (drop-frontend asked 30–60 s):
-  without an Authorization header `public, max-age=0, s-maxage=30`; with one the same body, `no-store`. "All five
-  send `Vary`" is now six. A shared copy may still show a poll for up to 30 s after its `endsAt` or an admin's close;
-  the vote decides by the server's clock (B34b).
-- **Rate limits:** at the ingress (production), `GET /polls/current` joins the public reads limited per client
-  address (as `GET /winners`).
+  without an Authorization header `public, max-age=0, s-maxage=30`; with one (any, as on `GET /winners`) the same
+  body, `no-store`. "All five send `Vary`" is now six. A shared copy may still show a poll for up to 30 s after its
+  `endsAt` or an admin's close; the vote decides by the server's clock (B34b).
 - **Admin (B34a; ADMIN, OPS; one admin; audited; the admin UI waits on the owner, so the API and the Postman
   collection only):** `POST /admin/polls` (`AdminPollCreate` `{title, opensAt, endsAt, options: [{label}]}`, 2–6
   options with distinct labels, a product name's text rules; `endsAt` after the server's clock and at most 90 days
   after `opensAt`) → 201 `AdminPoll` (DRAFT); `POST /admin/polls/{pollId}/open` → 200 (409 `INVALID_STATE` unless
   a DRAFT before its end with no other poll open; an open poll past its end is closed first);
   `POST /admin/polls/{pollId}/close` → 200 (an open poll early, or a DRAFT set aside; a CLOSED one → 409);
-  `GET /admin/polls` → the 20 newest with their totals. Open and close take an Idempotency-Key and no body. Audit
-  rows carry counts and times, never text, a vote or a user. The roles sentence names them.
-- **Frontend:** nothing to build yet: F81 waits on B34b (the vote, `Me.openPollChoice`). The read can be wired
+  `GET /admin/polls` → the 20 newest with their totals. All three writes take an Idempotency-Key; open and close
+  take no body. Audit rows (the three writes; the list isn't audited) carry counts and times, never text, a vote or
+  a user. The roles sentence names them.
+- **Frontend:** no screen to build yet: F81 waits on B34b (the vote, `Me.openPollChoice`). The read can be wired
   now: send it **without** the token, read it with the Home's lists (no socket event), and draw no section on
-  `poll: null`. **Sync 0.13.43:** generated types gain `Poll`, `PollOption`, `AdminPollCreate`, `AdminPoll`; marks
-  unchanged.
+  `poll: null`. **Sync 0.13.43 is not types-only** (contract-keeper MAJOR 1): `GET /polls/current` is a new
+  user-facing operation (tag `polls`), so the mocks' typecheck fails until an area lists it — an alias (e.g.
+  `currentPoll`) with errors `{503: [INTERNAL]}`, a handler (200 `{poll: null}`, and 200 with a poll) and the
+  scenarios `currentPoll:INTERNAL` and `currentPoll:NETWORK` (it is a read: no LOST one). In `contract.test.ts` the
+  user-facing operations go 41 → 42 and the coded scenarios 230 → 231; the admin operations are outside its filter.
+  Generated types also gain the four admin paths, `Poll`, `PollOption`, `AdminPollCreate`, `AdminPoll` and the
+  `PollId` parameter; marks unchanged.
 
 ## 0.13.42 — 2026-12-05
 Patch bump (after B33's 0.13.41). B28b (5 Dec 2026; from B28a's reviews: staging has no nginx in front, and nothing

@@ -41,7 +41,6 @@ BY_COLUMN = (  # B09 (0006, 0007): drop_readonly reads these without bodies, ref
     "prize_claims", "claim_contact_attempts", "admin_idempotency_keys",
     "support_cases",  # B11 (0012): a case without its message
     "awards",  # B23c (0022): without the publishable photo URL and the unused delivery / proof (plan D6)
-    "poll_votes",  # B34a (0026): counts, never who voted for what (no `user_id`)
 )  # fmt: skip
 # B23c (0022, plan D6): the `awards` columns drop_readonly reads (never `public_photo_url`, `delivery` or
 # `proof`); B25 fixed this test, which still expected 0011's table grant
@@ -53,6 +52,7 @@ NOT_READ = (
     "idempotency_claims",  # B09d (0010): drop_readonly reads none of it
     "otp_numbers", "otp_sends", "signup_tokens",  # B16 (0014): hashes of secrets, a number
     "inbox_notifications", "inbox_outbid_progress",  # B22a (0019): nothing drop_readonly runs needs them
+    "poll_votes",  # B34a (0026, security review M1): who voted for what, even by timing, never
 )  # fmt: skip
 
 

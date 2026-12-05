@@ -185,8 +185,7 @@ info:
       merchant within the size limit is never limited), `POST /live/ticket` (per user),
       `POST /support/cases` (per user), the winner's `/awards/{dropId}/*` writes (the claim, the callback and the
       photo consent: one bucket per user) and, at the ingress (production), public log reads
-      (`GET /drops/{dropId}/bids`, `/public/*`, `GET /winners` and `GET /polls/current` (0.13.43), per client
-      address) and the share page (`https://<shareHost>/d/<code>`, per
+      (`GET /drops/{dropId}/bids`, `/public/*` and `GET /winners`, per client address) and the share page (`https://<shareHost>/d/<code>`, per
       client address). Values are server settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except these:
       - **The shared reads (B31, 0.13.35):** the 200s of `GET /drops` (each `status`, `kind` and `cursor` its own
@@ -196,8 +195,8 @@ info:
         Authorization header** send
         `Cache-Control: public, max-age=0, s-maxage=N`: N is 5 for the drop lists, a drop and by-code, 10 for
         `GET /winners`, 30 for a result (every result is a drop that is over; AWARDED still moves to FULFILLED or
-        FORFEITED) and 30 for `GET /polls/current`. A change of N is a contract patch, never above 60. Such an answer is the same for everyone and
-        may be up to N seconds old (counts, statuses, `joinOpen`, a LIVE drop's `deadlineAt`, which each bid moves
+        FORFEITED) and 30 for `GET /polls/current`. A change of N is a contract patch, never above 60. Such an
+        answer is the same for everyone and may be up to N seconds old (counts, statuses, `joinOpen`, a LIVE drop's `deadlineAt`, which each bid moves
         later, a handle; a drop's status and start follow the next sentence): the server keeps it for up to N
         seconds itself (no shared cache stands in front of the API today: one added there would change the Server
         time rule above first). **An admin's or the engine's change to a drop** (publish,
@@ -208,10 +207,11 @@ info:
         turns with time (at `registrationOpensAt`, at `deadlineAt`), a prize's end (AWARDED → FULFILLED or
         FORFEITED) and a winner's handle aren't such changes: they stay up to N seconds old. The current poll's
         totals, its opening, its end and an admin's close are up to N seconds old too: a shared copy may still show
-        a poll for up to 30 s after its `endsAt` or a close (the vote decides by the server's clock). An answer from a cache (the server's own included) may carry `Age`, for caches: the app
-        needn't read it. Count down from the live socket in the live room, never from a shared `deadlineAt`. **An
+        a poll for up to 30 s after its `endsAt` or a close (the vote decides by the server's clock). An answer
+        from a cache (the server's own included) may carry `Age`, for caches: the app needn't read it. Count down from the live socket in the live room, never from a shared `deadlineAt`. **An
         answer that shows a `winnerPhoneMask` or a `deliveryPhotoUrl` is never shared** (`no-store`), so an opt-out
-        hides them at once; an opt-in may take up to N seconds to show in shared answers. A request **with** an Authorization header (any, also on `GET /winners`, which ignores it) gets
+        hides them at once; an opt-in may take up to N seconds to show in shared answers. A request **with** an
+        Authorization header (any, also on `GET /winners` and `GET /polls/current`, which ignore it) gets
         `no-store`, never a shared answer: with a token the drop reads carry the per-user `isRegistered` and the
         result `mine` and `refundedSantim`. Errors (a 404 included) are `no-store`. All six send
         `Vary: Authorization, Origin`, with or without a token: a CORS answer names the origin it was for. To share,
@@ -232,7 +232,8 @@ info:
       sessions = SUPPORT, OPS; user search and test credit = OPS, FINANCE (one admin, audited). Reports (B11): per
       drop and the monthly drop rows = ADMIN, OPS, FINANCE, COMPLIANCE; the monthly compliance CSV = ADMIN, FINANCE,
       COMPLIANCE. Support cases = SUPPORT, OPS. Products (B29): add = ADMIN, OPS; list = ADMIN, OPS, FINANCE,
-      COMPLIANCE. Polls (B34a, 0.13.43): create, open, close and the list = ADMIN, OPS (one admin, audited). An admin path that arrives percent-encoded (`/v1/%61dmin/…`) answers 404. In staging and production
+      COMPLIANCE. Polls (B34a, 0.13.43): create, open and close = ADMIN, OPS (one admin, audited); the list =
+      ADMIN, OPS. An admin path that arrives percent-encoded (`/v1/%61dmin/…`) answers 404. In staging and production
       the admin endpoints are served only at an admin address of their own (one per environment, from ops). It serves
       `/admin/*` and nothing else: any other path under `/v1` answers 404 `NOT_FOUND` there, so a console's other
       calls (e.g. `/drops/*`, `/live/ticket`, `/live`) use the public address. In production that address is the admin
@@ -2213,8 +2214,9 @@ paths:
         up to 30 s old (see the `Cache-Control` rule: the totals, a poll's opening, its end and an admin's close; a
         copy may still show a poll for up to 30 s after its `endsAt` or a close: the vote decides by the server's
         clock). With an Authorization header the answer is the same, never shared. A per-process cap of reads in
-        flight and a time limit on the read: over either, 503 at once, nothing changed. No socket event: read it
-        with the Home's lists.
+        flight and a time limit on the read: over either, 503 at once, nothing changed. No rate limit at the
+        ingress (as `GET /drops`: the Home reads it on every open). No socket event: read it with the Home's
+        lists.
       security: []
       responses:
         "200":
@@ -2228,7 +2230,6 @@ paths:
                 properties:
                   poll:
                     oneOf: [{ $ref: "#/components/schemas/Poll" }, { type: "null" }]
-        "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Busy" }
 
   /share/{code}:
@@ -3071,7 +3072,9 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
         "409":
-          description: INVALID_STATE (already CLOSED)
+          description: >-
+            INVALID_STATE (already closed; an open poll past its `endsAt`, which `GET /admin/polls` shows as CLOSED,
+            still closes: 200)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -5446,7 +5449,7 @@ components:
       additionalProperties: false
       properties:
         id: { type: string, format: uuid }
-        title: { type: string }
+        title: { type: string, minLength: 1, maxLength: 120 }
         status:
           type: string
           enum: [DRAFT, OPEN, CLOSED]

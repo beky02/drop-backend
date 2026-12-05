@@ -106,7 +106,7 @@ async def test_b34a_bodies_match_contract(api: ApiRig, contract: dict[str, Any])
     check(contract, "POST", closed_path, await c.post(url + "/close"), seen)  # 401
     app = api.client._transport.app  # type: ignore[attr-defined]  # the ASGI app the rig drives
     cap = InFlightCap(1)
-    app.state.polls_in_flight = cap
+    app.state.polls_shared_in_flight = cap
     async with cap.slot():
         check(contract, "GET", current, await c.get("/v1" + current), seen)  # 503
     post_admin, get_admin, post_open, post_close = (

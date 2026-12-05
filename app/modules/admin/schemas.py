@@ -467,9 +467,10 @@ class AdminPollOptionIn(ApiInput):
 
 
 class AdminPollCreateIn(ApiInput):
-    """`AdminPollCreate` (B34a, plan D7): 2–6 options with distinct labels (ignoring case: 422 at
-    `[body, options]`); `opensAt < endsAt <= opensAt + 90 days` (422 at `[body, endsAt]`). `endsAt` after the
-    database clock is `modules/polls`' check (it reads the clock). Times are kept to the millisecond."""
+    """`AdminPollCreate` (B34a, plan D7): 2–6 options with distinct labels (ignoring case, spacing and
+    look-alike forms: 422 at `[body, options]`); `opensAt < endsAt <= opensAt + 90 days` (422 at
+    `[body, endsAt]`). `endsAt` after the database clock is `modules/polls`' check (it reads the clock). Times
+    are kept to the millisecond."""
 
     title: Name
     opens_at: ApiDateTime
@@ -487,9 +488,11 @@ class AdminPollCreateIn(ApiInput):
     @field_validator("options")
     @classmethod
     def _distinct_labels(cls, options: list[AdminPollOptionIn]) -> list[AdminPollOptionIn]:
-        folded = [o.label.casefold() for o in options]
-        if len(set(folded)) != len(folded):
-            raise ValueError("each option needs its own label (ignoring case)")
+        """Two labels that look the same split the vote (security review n2): compared as players see them,
+        NFKC, case folded, runs of spaces as one (`Galaxy  A17`, a no-break space, a fullwidth letter)."""
+        seen = [" ".join(unicodedata.normalize("NFKC", o.label).casefold().split()) for o in options]
+        if len(set(seen)) != len(seen):
+            raise ValueError("each option needs its own label (ignoring case, spacing and look-alike forms)")
         return options
 
     def spec(self) -> PollSpec:

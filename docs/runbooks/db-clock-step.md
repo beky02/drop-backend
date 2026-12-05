@@ -29,6 +29,10 @@ hypervisor's PTP clock on VMs, and no live migration during a drop.
    in the database.
 4. Fix the cause: the chrony configuration, the VM migration, a manual `date -s`. Then check every host against
    one time source.
+5. **A poll (B34a):** a poll closes at its `endsAt` by the database clock with no job, so a step **back** across
+   an open poll's end makes it current and votable again until the clock passes the end once more. If
+   `GET /admin/polls` shows a poll CLOSED by its end whose stored status is still OPEN, close it
+   (`POST /admin/polls/{pollId}/close`: it closes at its `endsAt`); before a planned step, close any ended poll.
 
 ## Confirm
 - `chronyc tracking`: synchronised, offset in milliseconds.

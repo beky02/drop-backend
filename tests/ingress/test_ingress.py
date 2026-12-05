@@ -434,12 +434,16 @@ def test_the_winners_location_logs_emerg_only() -> None:
     assert '"~^GET:/v1/winners$" $binary_remote_addr;' in text
 
 
-def test_the_poll_location_is_a_limited_read() -> None:
-    """B34a: `GET /v1/polls/current` is proxied (exact path) under the public reads' per-address limit."""
+def test_the_poll_location_is_proxied_without_the_log_reads_limit() -> None:
+    """B34a (security review m2): `GET /v1/polls/current` is proxied (exact path) with no per-address limit,
+    as `/v1/drops`: the Home reads it on every open and carrier NAT shares addresses."""
     text = (NGINX_DIR / "templates" / "drop-public.conf.template").read_text()
-    polls = text.split("location = /v1/polls/current {", 1)[1].split("\n    }", 1)[0]
-    assert "limit_req zone=drop_log_reads" in polls and "proxy_api.conf" in polls
-    assert '"~^GET:/v1/polls/current$" $binary_remote_addr;' in text
+    (line,) = [ln for ln in text.splitlines() if "location = /v1/polls/current" in ln]
+    assert "proxy_api.conf" in line and "limit_req" not in line
+    assert (
+        "/v1/polls"
+        not in text.split('map "$request_method:$uri" $drop_log_read_key {', 1)[1].split("}", 1)[0]
+    )
 
 
 def test_the_handle_check_and_share_locations_log_emerg_only() -> None:
@@ -496,23 +500,19 @@ def test_public_log_reads_are_limited_per_address(fresh: Edge) -> None:
     # tests, so the reach check is here, in this window, not in the allowlist test)
     winners = fresh.request("GET", "/v1/winners?q=galaxy&cursor=x")
     assert winners.from_api and winners.status == 422, (winners.status, winners.body[:200])
-    polls = fresh.request("GET", "/v1/polls/current")  # B34a: the current poll too (none: a 200 with null)
-    assert polls.from_api and polls.status == 200, (polls.status, polls.body[:200])
-    reads = [fresh.request("GET", f"/v1/drops/{drop}/bids") for _ in range(LOG_READS_BURST)]
-    assert [r.from_api for r in reads[:-1]] == [True] * (LOG_READS_BURST - 1)
+    reads = [fresh.request("GET", f"/v1/drops/{drop}/bids") for _ in range(LOG_READS_BURST + 1)]
+    assert [r.from_api for r in reads[:LOG_READS_BURST]] == [True] * LOG_READS_BURST
     assert_problem(reads[-1], 429, "RATE_LIMITED")
     assert int(reads[-1].headers["retry-after"]) >= 1
-    for path in (
-        "/v1/public/hash/daily/2026-11-25",
-        f"/v1/public/drops/{drop}/log.csv",
-        "/v1/winners?q=a",
-        "/v1/polls/current",
-    ):
+    for path in ("/v1/public/hash/daily/2026-11-25", f"/v1/public/drops/{drop}/log.csv", "/v1/winners?q=a"):
         limited = fresh.request("GET", path)  # the same window: also log reads (B23a: the winners list too)
         assert_problem(limited, 429, "RATE_LIMITED")
         assert int(limited.headers["retry-after"]) >= 1
     bid = fresh.request("POST", f"/v1/drops/{drop}/bids", headers=JSON, body=b"{}")
     assert bid.from_api  # never limited by the log-read zone (401 here: no session)
+    for _ in range(3):  # B34a (security review m2): the current poll isn't a log read, even in this window
+        polls = fresh.request("GET", "/v1/polls/current")
+        assert polls.from_api and polls.status == 200, (polls.status, polls.body[:200])
 
 
 # ------------------------------------------------------------------ B23e: the share host

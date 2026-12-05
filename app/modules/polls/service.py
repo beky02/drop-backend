@@ -195,8 +195,8 @@ async def open_poll(conn: AsyncConnection, poll_id: uuid.UUID) -> Opened:
         raise _state("only a DRAFT poll can be opened")
     if row.ends_at <= now:
         raise _state("the poll's endsAt has passed: make a new poll")
-    ended = await _with_options(conn, await repo.close_ended(conn))
-    if await repo.another_open(conn, poll_id):
+    ended = await _with_options(conn, await repo.close_ended(conn, now))
+    if await repo.another_open(conn, poll_id, now):
         raise _state("another poll is open: close it first")
     try:
         opened = await repo.set_status(conn, poll_id, "OPEN")

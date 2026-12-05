@@ -43,6 +43,9 @@ def test_a_valid_body_and_its_spec() -> None:
         {"endsAt": "2027-03-05T12:00:00.001Z"},  # 90 days and 1 ms
         {"options": [{"label": "A"}, {"label": "a"}]},
         {"options": [{"label": "Straße"}, {"label": "STRASSE"}]},  # casefolded
+        {"options": [{"label": "Galaxy A17"}, {"label": "Galaxy  A17"}]},  # security review n2: look-alikes
+        {"options": [{"label": "Galaxy A17"}, {"label": "Galaxy\u00a0A17"}]},
+        {"options": [{"label": "Galaxy"}, {"label": "\uff27alaxy"}]},
         {"options": [{"label": "A"}] * 1},
         {"options": [{"label": str(n)} for n in range(7)]},
         {"title": "see t.me/drop"},

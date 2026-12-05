@@ -81,11 +81,16 @@ def test_status_at_closes_an_open_poll_at_its_end(status: str, now: int, expecte
     assert status_at(status, ends_at_ms=T0 + HOUR, now_ms=now) == expected  # type: ignore[arg-type]
 
 
-def test_is_current_is_an_open_poll_before_its_end() -> None:
-    assert is_current("OPEN", ends_at_ms=T0 + HOUR, now_ms=T0)
-    assert not is_current("OPEN", ends_at_ms=T0 + HOUR, now_ms=T0 + HOUR)
-    assert not is_current("DRAFT", ends_at_ms=T0 + HOUR, now_ms=T0)
-    assert not is_current("CLOSED", ends_at_ms=T0 + HOUR, now_ms=T0)
+def test_is_current_is_an_open_poll_inside_its_times() -> None:
+    times = {"opens_at_ms": T0, "ends_at_ms": T0 + HOUR}
+    assert is_current("OPEN", **times, now_ms=T0)  # from its opening
+    assert is_current("OPEN", **times, now_ms=T0 + HOUR - 1)
+    assert not is_current("OPEN", **times, now_ms=T0 - 1)  # opened ahead of its time: not shown yet
+    assert not is_current("OPEN", **times, now_ms=T0 + HOUR)  # from its end
+    assert not is_current("DRAFT", **times, now_ms=T0)
+    assert not is_current("CLOSED", **times, now_ms=T0)
+    with pytest.raises(TypeError):
+        is_current("OPEN", opens_at_ms=float(T0), ends_at_ms=T0 + HOUR, now_ms=T0)  # type: ignore[arg-type]
 
 
 def test_status_at_refuses_an_unknown_status() -> None:

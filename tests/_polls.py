@@ -69,13 +69,14 @@ async def insert_poll(
     ends_in: timedelta = timedelta(days=1),
     title: str = "A poll",
 ) -> tuple[uuid.UUID, list[uuid.UUID]]:
-    """A DRAFT straight in the database (as the app role), times from the database clock."""
+    """A DRAFT straight in the database (as the app role), times from one database clock reading (two
+    readings could straddle a millisecond: concurrency review MINOR 5)."""
     poll_id = uuid7()
     await conn.execute(
         text(
-            "INSERT INTO polls (id, title, opens_at, ends_at, created_by) VALUES (:id, :t, "
-            "date_trunc('milliseconds', clock_timestamp() + :o), "
-            "date_trunc('milliseconds', clock_timestamp() + :e), :by)"
+            "WITH c AS MATERIALIZED (SELECT date_trunc('milliseconds', clock_timestamp()) AS now) "
+            "INSERT INTO polls (id, title, opens_at, ends_at, created_by) "
+            "SELECT :id, :t, c.now + :o, c.now + :e, :by FROM c"
         ),
         {"id": poll_id, "t": title, "o": opens_in, "e": ends_in, "by": uuid7()},
     )
