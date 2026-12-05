@@ -217,3 +217,187 @@ The findings:
    (`DROP_MEASURE_DEADLINES=1`).
 5. **On staging, once deployed** (optional): a 17 KiB body to `drop-staging-api` gets 413 through Render and
    Cloudflare, not a 502 from the reset race. `curl` with `--data-binary @file` is enough.
+
+## 7. The lead's close (project-lead, 5 Dec 2026; held as text, /pm applies it at the merge)
+
+B33 runs in parallel and /pm applies board changes at the merge, so nothing below is applied on this branch.
+`BACKLOG.md`, `README.md` and the spec are as on main `f140824`; match each edit by its text, not only its line.
+
+```
+BACKLOG: +8 rows (§1 B28b; §2 the 0.13.42 sync; §3 B28b's gate, perf, timed entries, staging check; §4 B12b the body
+  read deadline, No task yet the admin cap vs a product body), 0 ticked (no row named this work), 3 removed (B30a's
+  ticked row with its ### heading, §2's two ticked B30a rows, all marked "remove at the next close"), 1 changed
+  (### B12a "The API's own timing"), §1 row: yes, §3: make gate + make perf AB=main + the timed entries' re-measure
+  → before the demo; the 17 KiB staging check (optional) → the next redeploy
+NEW TASKS: none. m2 and m4 are MINORs and fold into existing places (B12b; No task yet as the owner's call).
+```
+
+**Spec Done line.** Add a new line to `docs/tasks/B28b/spec.md`, after the Status paragraph and before
+`**Depends on:**`:
+
+> Done: merged into main `<merge>` (<date>). The API caps request bodies itself wherever it runs. `BodyCap`
+> (`app/entrypoints/api.py`, inside the guards, before routing) answers 413 `VALIDATION` over 16 KiB, or over 64 KiB
+> on the admin paths. It refuses by `Content-Length` at once, or as soon as a body without one passes the cap, before
+> any token, consent or Idempotency-Key check, and then closes the connection. The webhook keeps its 8 KiB rule (POST
+> only). The settings `PUBLIC_MAX_BODY_BYTES` / `ADMIN_MAX_BODY_BYTES` must be exactly the contract's numbers outside
+> dev and test. Contract 0.13.42 (descriptions only), render-staging.md corrected, no migration. `make gate` and
+> `make perf AB=main` are owed (BACKLOG §3). The admin cap vs a product body is the owner's call (§4 No task yet).
+
+**The contract version at the merge.** B28b took 0.13.42, after B33's 0.13.41.
+- **If B33 merges first:** B28b keeps 0.13.42. Rebase it and resolve `info.version` and the CHANGELOG, with B28b's
+  entry above B33's.
+- **If B28b merges first:** either hold it until B33 is in, or renumber it to 0.13.41 and give B33 0.13.42.
+  Renumbering touches openapi `info.version`, the "Body size (0.13.42)" bullet, the CHANGELOG heading,
+  `tests/contract/test_b28b_contract.py`, the §2 row below and the Done line.
+
+### BACKLOG.md
+
+**§1.** Add as the last row of §1, after the row ending "NIT 9 (§4 B12b)" (line 641), before `## 2.`:
+```
+- [ ] **B28b** — reviews on `52d99d7` (security-privacy on `52d99d7` + `4d433f8`): contract-keeper 0 BLOCKER, 0 MAJOR,
+  2 MINOR, 5 NIT; security-privacy 0, 0, 4 MINOR, 5 NIT. Fixes `4d433f8` and `0ea8f7a`, each re-read by its reviewer
+  on `0ea8f7a` (contract-keeper: 1 BLOCKER, the Conventions pointer broke `test_convention_says_it`, and 2 NIT;
+  security-privacy: m1 and m3 closed, 3 NIT). Not re-read: `91201e4` (that BLOCKER's fix, proven by
+  `test_convention_says_it` green, and the five NITs). `make check` on `91201e4` 5,155 passed, 1 skipped; slow and
+  neighbours by file 461 passed. Merged `<merge>`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR
+  open. Left: security-privacy m2 (§4 B12b), m4 (§4 No task yet)
+```
+
+**§2.**
+- Remove two rows:
+  - lines 657–681, `- [x] drop-frontend: the live client's socket log …`, which ends "remove at the next close)";
+  - lines 682–693, `- [x] drop-frontend (their call; /pm relays B30a report §5 item 3 …`, which ends "remove at the next
+    close".
+- Add a row after the 0.13.40 sync row (it starts at line 1135 and ends "before V14's plan"), before
+  `- [ ] drop-frontend's F12e`:
+```
+- [ ] drop-frontend syncs contract 0.13.42 (B28b, merged `<merge>`, after B33's 0.13.41; 0.13.41 if B28b lands
+  first; a patch, descriptions only; no request answered). **Mini-app:** nothing to build. The API caps request
+  bodies itself wherever it runs (16 KiB; 64 KiB on admin paths; the webhook keeps its 8 KiB 400): 413 `VALIDATION`
+  before the token, the Idempotency-Key or the body is checked, with `detail`, `X-Request-ID`, `X-Server-Time` and
+  CORS (the ingress's 413 has none), then the connection closes; a client still sending may see a reset (a lost
+  answer). On staging this replaces 0.13.40's "no 16 KiB 413" (row above). **Admin (V14):** 64 KiB holds on staging
+  too (a product body's size: §4 No task yet). **Types and marks:** unchanged (B21h 1, B23f 1). **Deploy:** none on
+  their side. /pm tells their PM at the merge — CHANGELOG 0.13.42, B28b report §1 — before V14's plan
+```
+
+**§3.** Add four rows after the B25e perf row (lines 1878–1884, ending "B25e report §3 — before the demo"), before
+`- [ ] **B28, the owner's first staging deploy**` (line 1885):
+```
+- [ ] **B28b** (merged `<merge>`): `make gate` owed at the owner's word (27 Nov 2026); no DRY=1 recorded (assumed wide:
+  `app/shared/config.py` reaches most of the app, as B25e's did). Ran instead: `make check` on `91201e4` 5,155 passed,
+  1 skipped; 461 slow and neighbour tests by file (the webhook's five slow files, the B28b socket file,
+  `test_b09j_bodies.py`, `test_b09h_statements.py`); `make openapi` drift OK. Command: `make gate
+  DIFF=<merge>^1..<merge>`, or extend the quiet slot's range to main's head (EXTRA= the 7 fixture files). AC power,
+  `make dev` stopped, alone — B28b report §3, §6 item 3 — before the demo
+- [ ] **B28b** (merged `<merge>`): `make perf AB=main` **required, owed**. Perf path: `app/entrypoints/api.py` (`BodyCap`,
+  a layer every request passes: a path fold and a header scan, then a framed body untouched; a request with neither
+  `Content-Length` nor `Transfer-Encoding`, every GET, takes one extra `receive` before routing). Quote the bid's
+  HTTP p95 (`test_bid_http_p95_reported`); if GETs show a cost, pass requests with neither header straight through
+  (RFC 9112 §6.3; security-privacy NIT, kept). **Reusing the A/B:** the quiet slot's `make perf AB=788b43c` on main
+  after `<merge>` reaches it; neutral closes this row, otherwise `make perf AB=<merge>^1`. AC power, `make dev`
+  stopped, alone, after the gate — B28b report §3, §6 item 3 — before the demo
+- [ ] **B28b's timed entries** (`tests/meta/timed_in_verify.py` for `tests/integration/test_b28b_body_cap_socket.py`):
+  the worst seen (uvicorn's start 42.9 ms, the 413 127 ms of 5 s, the close 1.1 ms of 1 s) are this Mac's at load
+  4–5, not a loaded `make verify`: re-measure with `DROP_MEASURE_DEADLINES=1 make verify`, then `python -m
+  tools.timing_scan --measured` — B28b report §3a, §6 item 4 — with the next full `make verify` (the owner's word),
+  before the demo
+- [ ] **B28b on staging, after its deploy** (optional): a 17 KiB body to `drop-staging-api` (`curl --data-binary
+  @file`) answers the API's 413 problem+json through Render and Cloudflare, not a 502 from the reset race — B28b
+  report §6 item 5 — at the next redeploy, before a demo with anyone outside the team
+```
+
+**§4.**
+- **Remove** `### B30a (done: …)` and its ticked row (lines 2119–2125). Its heading says to remove them at the next
+  close.
+- **Change** the last row of `### B12a`, "The API's own timing" (lines 2175–2181). Replace its tail "(then B28b's plan
+  gate may take it: the same `api.py` middleware stack)" with "(the same `api.py` middleware stack as B28b's
+  `BodyCap`)". B28b didn't take that work.
+- **Add under `### B12b`**, after the `/docs and /openapi.json off outside dev` row (lines 2234–2236) and before the
+  Redis ACLs row (line 2237). B12b rather than B12a: B12b is the security-hardening task and already holds the other
+  two `api.py` rows, while B12a is metrics.
+```
+- [ ] A read deadline for request bodies, framed or not (production's nginx has `client_body_timeout`; staging has
+  none): a head with `Content-Length` and no bytes, or since B28b a chunked head with no chunk (now on routes without
+  a body too), holds its request as long as the client likes; FastAPI's own read never had a deadline. A setting,
+  the plan picks where (`BodyCap`'s pre-read, the framed path's `receive`, or the server); `api.py` is a perf path —
+  B28b security-privacy m2 (deferred, reason accepted), report §6 item 2 — with the two rows above (same file),
+  before the pilot (assumed); sooner if staging's API is seen held by slow clients
+```
+- **Add under `### No task yet`**, after the "`AdminProductCreate`'s text fields carry no `pattern`" row (lines
+  2677–2678):
+```
+- [ ] The admin body cap vs a product body: 64 KiB on the admin surface (production's nginx since B12, the contract,
+  and since B28b `ADMIN_MAX_BODY_BYTES` on staging) while `AdminProductCreate`'s maxima (B29) allow more. Valid
+  bodies, every field at its maximum: 39,459 bytes all-ASCII; Amharic as raw UTF-8 68,179 with 12 image URLs of
+  2,048 characters (44,803 with 100-character URLs); `\u`-escaped 87,883; B33's kit items add 4–6 KB. A realistic
+  product is a few KB. The owner's call: (A) 128 KiB on the admin surface in nginx's admin template, the contract and
+  `ADMIN_MAX_BODY_BYTES` (`_body_cap_guard` takes the contract's number exactly; covers every raw-UTF-8 worst case,
+  items included), or (B) the contract says a product body must fit the admin cap (descriptions only). Not a merge
+  blocker: staging now matches production — B28b security-privacy m4, plan doc conflict 4, report §6 item 1 — then
+  an S task or the next contract patch on `AdminProductCreate`, before Amharic products are entered or V14's console
+  (F11)
+```
+
+### README.md: replace the whole "## Next up" section with this
+
+```
+## Next up
+
+Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
+order, add a line under "Owner's notes" and the agent follows it.
+
+Updated 5 Dec 2026, main `<merge>` (contract 0.13.42, or 0.13.41 if B28b lands before B33; migration head 0024).
+
+- **In flight:** [B33](B33/spec.md) — implementing in its own worktree (contract 0.13.41, migration 0025).
+- **Next:** [B34](B34/spec.md) part a (`B34a`, proposed) — polls: module, migration, admin create/open/close, shared
+  `GET /polls/current` (M, ~2 h + gates). Your V3 order; starts once B33 merges (same migration head and version).
+- **Then:** B34 part b (`B34b`) — the vote and `Me.openPollChoice` (M, ~1.5 h); [B35](B35/spec.md) — Telegram
+  sign-in (L, split at its plan gate); [B32](B32/spec.md) on your go; [B21j](B21j/spec.md) after your D1.
+- **Alongside, own session:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks (S–M, ~1–1.5 h): no
+  migration, contract or perf path, no file B33 touches. Its `make gate` after B33's.
+- **Your asks:** (1) The admin body cap: 128 KiB, or "a product body must fit 64 KiB" (BACKLOG §4 No task yet).
+  (2) Your go for B32. (3) B21j's D1. (4) Staging: the gateway's Health Check Path `/livez`?; B25e's deploy steps;
+  the 4 Dec redeploy's checks; at the next redeploy, a 17 KiB body gets 413 (optional). (5) A quiet slot for the
+  owed gates and perf, now with B28b's.
+- **Owed before launch:** §3 — demo: the owed gates (B21d…B31a, B25d–e, B26c, B27c, B12c–d, B16g, B28a, B28b) and
+  perf (B20b…B31a, B25d–e, B28b), the timed entries (B25, B30, B28b), full verify, rule 2/11, PRD; staging: the smoke
+  checklist, the day-30 Postgres, 0017, 0020–0024; paid production: B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12.
+- **Waiting on others:** drop-frontend: their sync of 0.13.39, 0.13.40 and 0.13.42 (nothing to build), their 024 →
+  `in-contract`, F75's merge. AfroMessage's sender name → production SMS. The media host → B23f.
+```
+
+### Picks
+
+```
+OPEN: B28b finished. /pm merges it (mind the version order above). B33 is in progress in its worktree; resume it there.
+NEXT: B34a — polls: the module, the migration (three tables, `poll_votes` insert-only), admin create/open/close
+  (audited), the shared `GET /polls/current`; criteria 1, 4, 5's insert-only half, 6 · M (~2 h + gates; one migration,
+  a new module, 1 public + 3–4 admin operations; perf owed if mounting touches api.py, assumed it does) · why: rule 3,
+  your V3 order (B28b + B33, then B34, B35, B32). B34's spec is M–L (~3–4 h), so it is split · start: /task B34 once
+  B33 is merged. B34 can't run beside B33: the same Alembic head (after 0025) and the same contract version.
+THEN: 1. B34b — the vote (one per player, Idempotency-Key, 409/410 by the database clock), consent, `Me.openPollChoice`;
+  criteria 2, 3, 5's privacy half, 6; M (~1.5 h), no migration  2. B35 — Telegram sign-in (L, split at its plan gate;
+  you create the bot)
+ALONGSIDE: B12i criterion 1 — can start now in B28b's freed slot. One file (`service.py`, 943 lines), no migration,
+  contract or perf path. B33's diff touches no file under `invariants` or `bids` (checked by name). Its make gate
+  waits until B33's gates are done.
+ASKS FOR THE OWNER:
+- The admin body cap: (A) 128 KiB in nginx + contract + setting, or (B) the contract says a product body must fit
+  64 KiB → unblocks the §4 No task yet row before Amharic products or B33's kits go on staging
+- The quiet slot (AC power, alone) for the owed gates and perf, now including B28b's `make perf AB=main` → closes
+  B28b's §3 rows
+- At the next redeploy (optional): a 17 KiB body to drop-staging-api gets 413, not a 502 → closes the staging row
+- Still open: your go for B32; B21j's D1; the gateway's Health Check Path
+DRIFT:
+- README's Next up names B28b (finished) and main `9fa69b2` → fixed by the replacement above.
+- README ("0025 kept for B12e") and BACKLOG `### B12e (… migration 0025)` (line 2296), and B12e's spec, all hold 0025
+  for B12e, but task/B33 adds `migrations/versions/0025_product_kinds.py` → at B33's close, B12e takes the next free
+  revision.
+- BACKLOG's B30a leftovers (### B30a heading and its ticked row, §2's two ticked rows) were all marked "remove at the
+  next close" → removed in this close.
+- B28b's spec Status still says "Not approved yet" → the Done line above.
+- §2's 0.13.40 row says staging has no 16 KiB 413 → the new 0.13.42 row says that changed. The old row stays as it is.
+- `make board` run from this worktree says "drop-frontend not found (set DROP_FRONTEND_DIR)" → run it from the main
+  checkout, or set that variable. No doc to fix.
+```
