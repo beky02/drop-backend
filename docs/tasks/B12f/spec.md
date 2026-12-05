@@ -3,7 +3,7 @@
 **Status:** split from B12c at its plan gate (3 Dec 2026, the project-lead's split, the owner's standing approval
 of 27 Nov 2026; B12c's plan §0). Not started. **Needs the owner** before its plan: the S4 run (over 15 minutes),
 the cancel bound for launch, and the ETB 2,000 ceiling (money policy).
-**Depends on:** best after B12e, so S4 measures the final set of triggers once (0024's and 0025's).
+**Depends on:** best after B12e, so S4 measures the final set of triggers once (0024's and B12e's).
 **Read first:** CLAUDE.md, docs/tdd.md §5.3, ADR-015, the B07 report (plan D14), `docs/tasks/B12/report.md`
 (S4's design and its one small run), the B22b, B25 and B25d reports, `docs/runbooks/cancel-a-drop.md`,
 `tests/load/test_load.py` (S4)

@@ -24,53 +24,37 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 5 Dec 2026, main `9fa69b2` (contract 0.13.40, migration head 0024; 0025 kept for B12e). B30a merged: in the
-4 Dec staging drops no socket was dropped by the network or the server; the slow pongs (1–3 s) were delayed outside
-the gateway (the tester's tab or the network), not by the free gateway's CPU, so a paid plan wouldn't remove
-them; the slow API reads stay unexplained (the API can't time itself yet). No code change. Staging: on Render since
-1 Dec (B28), redeployed 4 Dec with everything up to B28a. M1 built: your AfroMessage test send left (B16b). M2: V14 /
-F11 builds on B26c. M3: B23f (the photo). Before paid production: B20e (top-ups), P5, KYC.
+Updated 5 Dec 2026, main `a8c4471` (contract 0.13.42, migration head 0025). B28b and B33 merged: the API caps
+request bodies itself (16 KiB, 128 KiB on admin paths) and the V3 Home's small additions are in (kits, the winner
+receipt, launch mode, each drop's max spend). Neither is on staging yet. Staging: on Render since 1 Dec (B28),
+redeployed 4 Dec with everything up to B28a. M1 built: your AfroMessage test send left (B16b). M2: V14 / F11 builds
+on B26c. M3: B23f (the photo). Before paid production: B20e (top-ups), P5, KYC.
 
 - **In flight:** none
-- **Next:** [B28b](B28b/spec.md) — a request-body cap in the app where no nginx stands (Render staging): 413 over
-  16 KiB (public) / 64 KiB (admin) (S–M, ~1–1.5 h + `make perf AB=main`, owed). A security MAJOR on staging, before a
-  demo with anyone outside the team; B32 waits on your go.
-- **Then:** [B33](B33/spec.md) — the V3 Home's small additions: the winner receipt's count and entry fee, business
-  kits (a product kind with items, a `kind` filter on the lists), launch mode in `GET /config`, each drop's
-  `maxSpendSantim` (shapes confirmed by drop-frontend's PM, 5 Dec; their kits row and launch mode wait on it; M, one
-  contract version and one migration, no perf path). It shares no file, contract version or migration with B28b, so
-  it can run alongside it. Then [B34](B34/spec.md) — the vote, "You pick the next prize": polls, one vote per
-  player, shared totals (the owner's "lets have the vote", 5 Dec; drop-frontend's F81; M–L, new module and
-  migration), and [B35](B35/spec.md) — sign in with Telegram, one account per phone number (the owner's yes, 5 Dec;
-  drop-frontend's F82; L, may split; flag OFF by default; a possible owner question at its plan gate about linking an
-  existing account without an SMS code; the owner creates the bot). Then [B32](B32/spec.md) — the close and the cancel on the socket with no read per player (drop-frontend's 026,
-  F75; additive contract; M, or L split at its plan gate; perf: engine and gateway), once you say go;
-  [B21j](B21j/spec.md) — the leave's in-progress rule, after your D1 and the quiet slot's perf; [B12h](B12h/spec.md) —
-  503s in the contract, after B21j. Each contract change takes the next free patch (0.13.41 the first).
-- **Alongside, own session:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks (S–M, ~1–1.5 h; its
-  `make gate` in the quiet slot). No file, contract or migration shared with B28b.
-- **Not to pick yet:** [B23f](B23f/spec.md) — after the media answer. [B12e](B12e/spec.md) — needs your go for every
-  perf test (0025); [B12f](B12f/spec.md) after it; [B12g](B12g/spec.md) — the timeout value, perf if it lands in
-  `api.py`; [B16f](B16f/spec.md) — until B12a or V14 reads delivery state.
-- **Your asks:** (1) Render → `drop-staging-gateway` → Settings: is the Health Check Path `/livez`? (closes B30's
-  staging row). (2) Your go for B32 (drop-frontend's F75 waits). (3) B25e on staging: push main, Blueprint sync,
-  `drop-staging-admin` → Deploy latest commit, re-import Postman, one drop 6 minutes out. (4) The 4 Dec redeploy's
-  checks: B31a's postpone check, the invariants once, and did 0024's pre-check and the 6–8-phase query run? (5) B21j's
-  D1. (6) A quiet slot when you choose: `make gate DIFF=c6e974d..<main's head>` (`EXTRA=` the 7 fixture files), then
-  `make perf AB=788b43c`. Later, no rush: when "paid before a demo" (render.yaml, the runbook) applies: B30a found it
-  buys no wake-up of up to a minute after 15 idle minutes and headroom, not faster pongs (BACKLOG §4); the call-desk
-  number; where DROP's media lives → B23f; the rest in BACKLOG §2–§3.
-- **Owed before launch:** §3 — demo: gates B21d…B31, B25d, B26c, B27c, B12c, B12d, B16g, B31a, B28a and B25e, perf
-  B20b…B20d, B26b, B22e, B16b, B22g, B23c, B23b, B25, B25a, B30, B31, B31a, B25d, B25e, B12c's two `_due_now` tests
-  and B12d's `check_all` perf tests, the timed entries of B25 and B30, full verify, rule 2/11, PRD, B27b's `make dev`;
-  hosted phone demo: B16b's am/om sends; staging: the smoke checklist (B28), asks (1), (3) and (4), the day-30
-  Postgres, 0017, 0020–0024 (`MEDIA_HOST` placeholder), break count; paid production: B20e, KYC,
-  `PRODUCT_IMAGE_HOSTS` (B29); pilot: B18 A/B, B21a knee (with B30's K), B18a's MINORs 3/4; launch: B12 (S3, S4 →
-  B12f, S2, K), B16b's M1 share, the gate's old-row code (B25a), the 6–8-phase query (§4).
-- **Waiting on others:** drop-frontend: their sync of 0.13.39 and 0.13.40, their 024 → `in-contract`, F75's merge (026's
-  file); F64's smoke keeps its 6 s wait until B31a's postpone check. Your admin UI design → V14's plan. AfroMessage's
-  sender name → production SMS. The media host → B23f. drop-frontend's host and its /d/ forward → share links on
-  staging.
+- **Next:** [B34](B34/spec.md) part a (`B34a`, proposed) — polls: the module, migration 0026, admin
+  create/open/close, the shared `GET /polls/current` (M, ~2 h + gates; perf owed if it mounts in `api.py`). Your V3
+  order, on your go.
+- **Then:** B34 part b (`B34b`) — the vote and `Me.openPollChoice` (M, ~1.5 h); [B35](B35/spec.md) — Telegram
+  sign-in (L, split at its plan gate; you create the bot); [B32](B32/spec.md) on your go; [B21j](B21j/spec.md)
+  after your D1; [B12h](B12h/spec.md) — 503s in the contract, after B21j. Each contract change takes the next free
+  patch (0.13.43 the first).
+- **Alongside, own session:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks (S–M): no migration,
+  contract or perf path, no file B34a touches; its `make gate` after B34a's.
+- **Not to pick yet:** [B23f](B23f/spec.md) — after the media answer. [B12e](B12e/spec.md) — your go for every perf
+  test (it would cover B33's owed perf too; its migration is the next free one when it starts); [B12f](B12f/spec.md)
+  after it; [B12g](B12g/spec.md) — the timeout value; [B16f](B16f/spec.md) — until B12a or V14 reads delivery state.
+- **Your asks:** (1) Staging redeploy with B28b and B33: migrate 0025 between drops, then the code; a 17 KiB body
+  gets 413 (optional). (2) `LAUNCH_MODE` stays false (counts shown) until you want counts hidden: Render env var,
+  restart. (3) Your go for B34 and for B32. (4) B21j's D1. (5) Staging: the gateway's Health Check Path `/livez`?;
+  B25e's deploy steps; the 4 Dec redeploy's checks. (6) A quiet slot for the owed gates and perf, now with B28b's and
+  B33's.
+- **Owed before launch:** §3 — demo: the owed gates (B21d…B31a, B25d–e, B26c, B27c, B12c–d, B16g, B28a, B28b, B33)
+  and perf (B20b…B31a, B25d–e, B28b, B33 every test), the timed entries (B25, B30, B28b), full verify, rule 2/11,
+  PRD; staging: the smoke checklist, the day-30 Postgres, 0017, 0020–0025; paid production: B20e, KYC; pilot: B18
+  A/B, B21a knee; launch: B12.
+- **Waiting on others:** drop-frontend: their sync of 0.13.39–0.13.42 (0.13.41 has things to build: kits, the
+  receipt, launch mode, max spend), their 024 → `in-contract`, F75's merge. Your admin UI design → V14's plan.
+  AfroMessage's sender name → production SMS. The media host → B23f.
 
 ## Parked
 

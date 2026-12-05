@@ -3,6 +3,13 @@
 **Status:** proposed 4 Dec 2026, from B28a's reviews (contract-keeper MINOR 3, security-privacy's re-review: "MAJOR
 for the staging deployment; it dates from B28 and doesn't block B28a; its own task, before the next demo"). Not
 approved yet.
+Done: merged into main `a8c4471` (5 Dec 2026). The API caps request bodies itself wherever it runs. `BodyCap`
+(`app/entrypoints/api.py`, inside the guards, before routing) answers 413 `VALIDATION` over 16 KiB, or over 128 KiB
+on the admin paths (the owner's word of 5 Dec 2026; nginx's admin template too). It refuses by `Content-Length` at
+once, or as soon as a body without one passes the cap, before any token, consent or Idempotency-Key check, and then
+closes the connection. The webhook keeps its 8 KiB rule (POST only). The settings `PUBLIC_MAX_BODY_BYTES` /
+`ADMIN_MAX_BODY_BYTES` must be exactly the contract's numbers outside dev and test. Contract 0.13.42 (descriptions
+only), render-staging.md corrected, no migration. `make gate` and `make perf AB=main` are owed (BACKLOG §3).
 **Depends on:** B28 (merged `40fe5cd`), B28a (the public admin service).
 **Read first:** CLAUDE.md, `app/shared/json_body.py` (`JsonRoute`, `JsonRequest.json()`), `app/entrypoints/api.py`
 (the middleware order, `ResponseHeadersMiddleware`, the webhook's `webhook_max_body_bytes`),

@@ -28,7 +28,7 @@ DROP staff open a poll, close it, and then publish the winning prize as a normal
 
 ## Scope
 1. **Data:** a new module `polls`, with three tables in one migration (the next free revision at plan time; 0025 is
-   held for B12e):
+   B33's):
    - `polls`: id (UUIDv7), title, `opens_at`, `ends_at`, status (DRAFT, OPEN, CLOSED), and who created it and when;
    - `poll_options`: id, poll, label, position;
    - `poll_votes`: poll, option, user, `created_at`.

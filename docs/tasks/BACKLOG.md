@@ -639,6 +639,23 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   `tools/timing_scan.py`: nothing unlisted (report §3). Merged `5810133`; `make gate` and `make perf AB=main`
   owed (§3). No BLOCKER or MAJOR open. Left: contract NIT 9 (request 025's front matter, drop-frontend's: §2's
   0.13.38 row); concurrency NIT 4 (§3's perf row decides), NITs 5, 7, 8 (§4 No task yet), NIT 9 (§4 B12b)
+- [ ] **B33** — reviews on `ca44630` (with the uncommitted 0025 regex): security-privacy
+  0 BLOCKER, 0 MAJOR, 2 MINOR, 3 NIT; ledger-money 0, 0, 0, 7 NIT; concurrency-clock 0, 0, 1 MINOR, 3 NIT;
+  contract-keeper 0, 1 MAJOR, 3 MINOR, 6 NIT. Fixes `d720e01` (contract MAJOR 1, the deploy-order line; every MINOR
+  but security MINOR 2; every NIT but contract NIT 5); contract-keeper re-read them on `d720e01`: every finding
+  closed, one new NIT (the CHANGELOG headline named no tightening) fixed in the report commit. Runs: `make check`
+  5,186 passed on `d720e01`; slow files by file 537 (535 passed; 2 `awarded_drop` TOO_LATE races failed at load
+  12–15 on battery and passed alone at load 3.3); `make openapi` drift OK; `make golden` no diff. Merged `74a2903`;
+  `make gate` and every perf test owed (§3). No BLOCKER or MAJOR open. Left: security MINOR 2 (§4 B12e); contract
+  NIT 5 (README's header line, fixed by this board commit)
+- [ ] **B28b** — reviews on `52d99d7` (security-privacy on `52d99d7` + `4d433f8`): contract-keeper 0 BLOCKER, 0 MAJOR,
+  2 MINOR, 5 NIT; security-privacy 0, 0, 4 MINOR, 5 NIT. Fixes `4d433f8` and `0ea8f7a`, each re-read by its reviewer
+  on `0ea8f7a` (contract-keeper: 1 BLOCKER, the Conventions pointer broke `test_convention_says_it`, and 2 NIT;
+  security-privacy: m1 and m3 closed, 3 NIT). Not re-read: `91201e4` (that BLOCKER's fix, proven by
+  `test_convention_says_it` green, and the five NITs). `make check` on `91201e4` 5,155 passed, 1 skipped; slow and
+  neighbours by file 461 passed. Merged `a8c4471`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR
+  open. Left: security-privacy m2 (§4 B12b); m4 decided by the owner (128 KiB admin cap, `45f6fee`, security re-read
+  fine)
 ## 2. Waiting on someone outside this repo
 
 - [ ] The owner's admin UI design (3 Dec 2026, to drop-frontend: "do not worry about the admin for now, i will
@@ -654,44 +671,6 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   OWNER line; `/config` shows the placeholder `+251900000000`, and the claim screen tells winners "Calls come
   from +251900000000"), and `SUPPORT_CHAT_URL` if there is a chat — drop-frontend's staging findings, 3 Dec
   2026 — before anyone outside the team plays on staging
-- [x] drop-frontend: the live client's socket log for one live drop on staging after B30's deploy: each replaced
-  socket's time, the rule that fired (2 missed pongs, 6 s without a message, a `sub` unanswered 5 s), the close code
-  and reason, pong round trips over 1 s, the tickets taken; and whether pongs kept arriving during the 2 Dec stuck
-  spell, if their log kept it. Their client logs none of this today (assumed from `client.ts`'s `console.error`:
-  refused frames only). No ticket, token or phone number in it — B30 report §4, B30a — before B30a. 4 Dec 2026:
-  their F62 (the live diagnostics) is merged in their local main (`8e50b591`), not pushed: open the mini-app with
-  `?livelog=1`, read `window.__dropSocketLog.text()` in the console; each close has its cause (open-timeout,
-  snapshot-wait, silent, pongs-missed, hidden, server-close with code and reason, done), ticket outcomes, slow
-  pongs, visibility and network changes; memory only, no ticket, token, phone or handle. Pushed 4 Dec 2026
-  (their origin/main `4892c201`, Vercel staging builds from it). Left: the owner's backend redeploy, then one live
-  drop with the log. 4 Dec 2026: redeployed; the first logged drop (DR-81ZPF, 19:15–19:26Z) is partial: the
-  Mac's display slept from 19:12Z, so the page was hidden for the whole drop (the app closes its socket 30 s
-  after a hide). 7 sockets: no server-close, open-timeout, snapshot-wait, silent or pongs-missed, no pong over
-  1 s; every close the app's own (5 hidden, 1 done); tickets 200 whenever online (visible → ticket 0.06–1.1 s,
-  ticket → open 0.35–0.6 s); one NETWORK ticket after the Mac's offline spell, retried at `online`. Still needed:
-  one drop with the page visible start to close (display kept awake), for the room under bids
-  4 Dec 2026, second log (DR-6ZJXH then DR-QHTV0, one desktop browser, page visible): no socket replaced by the
-  network or the server (every close the app's own `done`; one socket through WAITING → LIVE for 10 m 45 s); 3
-  tickets 200 in 130–360 ms, ticket → open 0.35–0.5 s; all 78 API calls 2xx (20 bids). **Slow pongs on DR-QHTV0:** 7
-  over 1 s (1.03–2.86 s) in 20:10:53–20:11:21Z and 20:15:52–20:17:07Z (no bids in the second), with API reads at
-  1.1–1.3 s around 20:14:30Z (normally 130–300 ms). No pause then (/pm: the close is the last bid + 300 s to the
-  ms). The original drops didn't reproduce; B30a's scope is now the slow pongs and reads on the free plan (0.1
-  CPU): one shared cause or capacity — enough for B30a's plan; their wasted Home ticket is theirs. **Done: B30a**
-  (both logs used, report §1–§2; whether pongs kept arriving during the 2 Dec stuck spell: not kept, F62 came after
-  2 Dec; remove at the next close)
-- [x] drop-frontend (their call; /pm relays B30a report §5 item 3 at the merge): 4 Dec's slow pongs (1.0–2.9 s) were
-  delayed outside the gateway (in the tester's tab, or on the network path; the logs can't tell which), so a
-  paid plan won't remove them. The only client rule they could reach is 3 s without a frame → "stale" (the bid button
-  off, "reconnecting"): about 1–2 s, three times in 8 minutes on a quiet room, if the delay was on the path (if the
-  tab itself stalled, the page froze instead); the replace rules had 1.4–2× headroom. Options: log the tab's own lag
-  beside slow pongs (a 0.5 s timer-drift meter or a long-task observer; round trips by `performance.now()`); log the
-  stale state in F62; the next staging drop on a quiet machine or a phone, with `?livelog=1` on every tester's device
-  and one tester on a second network; a wider stale window if they propose one. Widening loosens TDD §9's 3 s: the
-  owner's call, and drop-backend amends TDD §9 if the owner agrees — B30a report §2.3, §5 item 3 — before the demo. **Answered 5 Dec 2026** (their PM, via /pm): the
-  tab's lag, `performance.now()` round trips and each entry to and exit from the stale state go into F62's log
-  (their F76); the next staging run on a quiet machine, and a tester on a second network if they can (phones need a
-  log hand-over first); TDD §9's 3 s stale window stays (no evidence it is too tight; F76 measures it). Nothing for
-  drop-backend; remove at the next close
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
   (B09f, B09i, B09k, B09m, login with telebirr)
 - [ ] telebirr's answers to Q1–Q4 (`docs/telebirr.md`) and the legal check — B09 — unblock the real adapter
@@ -1147,6 +1126,25 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   10 minutes ahead reminds nobody (no 15-minute reminder, no DROP_STARTING). **Types and marks:** unchanged (B21h 1,
   B23f 1). **Deploy:** none on their side. /pm tells their PM at the merge — CHANGELOG 0.13.40, B25e report §6 —
   before V14's plan
+- [ ] drop-frontend syncs contract 0.13.41 (B33, merged `74a2903`; additive; the shapes their PM confirmed on 5 Dec
+  2026 for F77/F78; no contract-request file). **Mini-app, to build:** `Product` / `DropSummary.product` `kind`
+  (PRODUCT | KIT) and `items` (`[]`, or 2–12 `{qty, name}`); `GET /drops?kind=product|kit` (the cursor tied to its
+  kind: 422 across kinds; old cursors keep paging); `Winner` `kind`, `registeredCount`, `entryFeeSantim` (entry + bid
+  fees = `winnerSpentSantim`); `DropSummary.maxSpendSantim` (each drop's own cap, no fixed ETB 168);
+  `Config.display` {`launchMode`, `minPlayersToShow`} (false, 50); five new `ProductCategory` values (OTHER's
+  picture for an unknown one); a shared read's `X-Server-Time` may give the clock offset, never `GET /config`'s
+  (confirmed on staging). **Admin (V14):** `AdminProductCreate` / `AdminProduct` `kind`, `items`; the tightened
+  product text rules. **Deploy:** on staging after the owner's redeploy (0025 first). /pm tells their PM at the merge
+  (CHANGELOG 0.13.41), before their kits row and launch mode go to staging
+- [ ] drop-frontend syncs contract 0.13.42 (B28b, merged `a8c4471`, after B33's 0.13.41; a patch, descriptions only; no
+  request answered). **Mini-app:** nothing to build. The API caps request bodies itself wherever it runs (16 KiB;
+  128 KiB on admin paths; the webhook keeps its 8 KiB 400): 413 `VALIDATION` before the token, the Idempotency-Key or
+  the body is checked, with `detail`, `X-Request-ID`, `X-Server-Time` and CORS (the ingress's 413 has none), then
+  the connection closes; a client still sending may see a reset (a lost answer). On staging this replaces 0.13.40's
+  "no 16 KiB 413" (row above). **Admin (V14):** 128 KiB on the admin surface, production's admin ingress included
+  (was 64 KiB): send product bodies as UTF-8 JSON and any product within `AdminProductCreate`'s limits fits.
+  **Types and marks:** unchanged (B21h 1, B23f 1). **Deploy:** none on their side. /pm tells their PM at the merge —
+  CHANGELOG 0.13.42, B28b report §1 — before V14's plan
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -1227,7 +1225,7 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] B18a, the owner's calls on ledger-money MINORs 3 and 4 (report "Reviews", Follow-ups): revoke `drop_app`'s
   INSERT/UPDATE on `free_tokens` in a new migration ("no grant" is code-enforced only; token test helpers then
   write as the migrator); a `usable_free_token` invariant (an unused, unvoided row after 0013); `cancel_refund_missing`'s
-  token clause back, scoped to cancels before 0013's `changed_at` — if yes, the revoke with B12e's migration 0025, the two invariants with B12i (same module) — before the pilot (assumed:
+  token clause back, scoped to cancels before 0013's `changed_at` — if yes, the revoke with B12e's migration, the two invariants with B12i (same module) — before the pilot (assumed:
   the report names no point)
 - [ ] B18a, before its first production deploy: `SELECT count(*) FROM free_tokens` = 0 (the report's and CSV's
   zeros then hide no past); deploy the code with or before 0013, the old worker and engine stopped first (0013's
@@ -1882,6 +1880,37 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   **Reusing the A/B:** the quiet slot's `make perf AB=788b43c` on main after `01d1d37` reaches these tests; a neutral
   result closes this row, otherwise `make perf AB=01d1d37^1`. AC power, `make dev` stopped, alone, after the gate —
   B25e report §3 — before the demo
+- [ ] **B28b** (merged `a8c4471`): `make gate` owed at the owner's word (27 Nov 2026); no DRY=1 recorded (assumed wide:
+  `app/shared/config.py` reaches most of the app, as B25e's did). Ran instead: `make check` on `91201e4` 5,155 passed,
+  1 skipped; 461 slow and neighbour tests by file (the webhook's five slow files, the B28b socket file,
+  `test_b09j_bodies.py`, `test_b09h_statements.py`); `make openapi` drift OK. Command: `make gate
+  DIFF=a8c4471^1..a8c4471`, or extend the quiet slot's range to main's head (EXTRA= the 7 fixture files). AC power,
+  `make dev` stopped, alone — B28b report §3, §6 item 3 — before the demo
+- [ ] **B28b** (merged `a8c4471`): `make perf AB=main` **required, owed**. Perf path: `app/entrypoints/api.py` (`BodyCap`,
+  a layer every request passes: a path fold and a header scan, then a framed body untouched; a request with neither
+  `Content-Length` nor `Transfer-Encoding`, every GET, takes one extra `receive` before routing). Quote the bid's
+  HTTP p95 (`test_bid_http_p95_reported`); if GETs show a cost, pass requests with neither header straight through
+  (RFC 9112 §6.3; security-privacy NIT, kept). **Reusing the A/B:** the quiet slot's `make perf AB=788b43c` on main
+  after `a8c4471` reaches it; neutral closes this row, otherwise `make perf AB=a8c4471^1`. AC power, `make dev`
+  stopped, alone, after the gate — B28b report §3, §6 item 3 — before the demo
+- [ ] **B28b's timed entries** (`tests/meta/timed_in_verify.py` for `tests/integration/test_b28b_body_cap_socket.py`):
+  the worst seen (uvicorn's start 42.9 ms, the 413 127 ms of 5 s, the close 1.1 ms of 1 s) are this Mac's at load
+  4–5, not a loaded `make verify`: re-measure with `DROP_MEASURE_DEADLINES=1 make verify`, then `python -m
+  tools.timing_scan --measured` — B28b report §3a, §6 item 4 — with the next full `make verify` (the owner's word),
+  before the demo
+- [ ] **B28b on staging, after its deploy** (optional): a 17 KiB body to `drop-staging-api` (`curl --data-binary
+  @file`) answers the API's 413 problem+json through Render and Cloudflare, not a 502 from the reset race — B28b
+  report §6 item 5 — at the next redeploy, before a demo with anyone outside the team
+- [ ] **B33** (merged `74a2903`): `make gate` and every perf test owed at the owner's word (27 Nov 2026). DRY=1: all 19
+  perf tests (B13d: 0025 alters `products`, in `BID_TABLES`) and a broad slow selection. Ran instead: §1's B33 row.
+  Command: `make gate DIFF=74a2903^1..74a2903`, AC power, alone. Any every-perf-test A/B on main after `74a2903` covers
+  the perf half (the quiet slot's `make perf AB=788b43c`, or B12e's run). Watch the two `awarded_drop` races seen
+  under load (B33 report §3) — before the demo
+- [ ] **B33 at its staging deploy** (0.13.41, migration 0025): migrate between drops first (0025 refuses with 55006
+  while a drop is LIVE or PAUSED; `lock_timeout` 2 s), then the code. The downgrade refuses while a kit or a
+  new-category product exists. `LAUNCH_MODE` stays false until the owner wants counts hidden (Render env var,
+  restart). Check: Postman's "1b. Add a business kit", then `GET /drops?kind=kit` — B33 report §3, §6 — at the next
+  redeploy, before drop-frontend tests kits on staging
 - [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
   checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
   Render's database user (if the pre-deploy stops, stop and ask); the admin API at `drop-staging-admin`'s URL (B28a
@@ -2116,14 +2145,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] Optional: a race test of the photo consent against the forfeit job and DELIVERED (all serialize on the drop
   row: correct by construction) — B23c concurrency-clock NIT 4 (left), report §4 — B23f, with its publish path
 
-### B30a (done: its three open rows moved to No task yet; remove this heading and its ticked row at the next close)
-
-- [x] The probe against a connect storm on the free plan's 0.1 CPU: whether a reconnect burst ever reaches
-  `live_stuck` (Render restarting a busy gateway) despite `storm_served` — B30 security-privacy NIT 3,
-  concurrency-clock MINOR 3, report §6 — **B30a** (staging's half, 4 Dec 2026: not exercised, a handful of sockets is
-  no storm; no `live_stuck`, no restart while players were on, every stop the free plan's idle sleep; the load half
-  is §3's K row; remove at the next close)
-
 ### B32
 
 - [ ] `closed` carrying the winner's bids and spend, so live viewers skip the result read: not taken at B31's scope
@@ -2178,7 +2199,7 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   slow-request line for a request over 1 s: the route template, the status and the ms, never an id, a query or an IP;
   (3) optionally `STALL_MS` 1 s → 0.5 s in both processes, for sub-second spells. S; the middleware is on the HTTP
   stack, so `make perf AB=main` — B30a report §2.2, §5 item 4 — with B12a's metrics, before the pilot; sooner only if
-  the owner wants 4 Dec's slow reads settled (then B28b's plan gate may take it: the same `api.py` middleware stack)
+  the owner wants 4 Dec's slow reads settled (the same `api.py` middleware stack as B28b's `BodyCap`)
 
 ### B12b
 
@@ -2234,6 +2255,13 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   a different chain
 - [ ] /docs and /openapi.json off outside dev (api.py hides them only in production; on staging they list the admin
   routes; pre-existing) — B28 report §6 — with the row above (same file)
+- [ ] A read deadline for request bodies, framed or not (production's nginx has `client_body_timeout`; staging has
+  none): a head with `Content-Length` and no bytes, or since B28b a chunked head with no chunk (now on routes without
+  a body too), holds its request as long as the client likes; FastAPI's own read never had a deadline. A setting,
+  the plan picks where (`BodyCap`'s pre-read, the framed path's `receive`, or the server); `api.py` is a perf path —
+  B28b security-privacy m2 (deferred, reason accepted; since the admin cap rose, up to 128 KiB held per stalled
+  connection on the admin service), report §6 item 2 — with the two rows above (same file), before the pilot
+  (assumed); sooner if staging's API is seen held by slow clients
 - [ ] Redis ACLs (criterion 3's documented ACL): the API's Redis user needs SUBSCRIBE on `drops` (B31a: each public
   API process subscribes to the relay's `drops` channel to end its shared drop copies). Without it the feed gets
   NOPERM and retries with a warning each second, and the copies fall back to N (5 s) with no other sign. Grant
@@ -2293,15 +2321,21 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   is `tests/_drops.legacy_gate_postpone`'s audit row — B12c ledger-money FYI, report §4 — B12i, optional (same
   module; puts ledger-money on the panel if taken)
 
-### B12e (from ### B12c: the money triggers, migration 0025)
+### B12e (from ### B12c: the money triggers, its own migration)
 
 - [ ] An index for `GET /winners` (its sort and `q`'s ILIKE run unindexed): a migration, `drops (closed_at DESC,
   id DESC) WHERE status IN ('AWARDED','FULFILLED','FORFEITED')`, and a trigram index on `products.name` if search
   grows; a B12 load scenario for the Winners tab rush. `drops` is a bid-transaction table, so B13d's rule runs every
-  perf test — B23a security-privacy MINOR 2's rest, plan §5, report Follow-ups 1 — B12e (in 0025, paid once with
+  perf test — B23a security-privacy MINOR 2's rest, plan §5, report Follow-ups 1 — B12e (in its migration, paid once with
   the triggers' perf run), before the pilot
+- [ ] An anonymous `GET /drops?status=results&kind=kit` page reads past every final product drop when kits are rare
+  (the kind is tested on the joined product, B33 plan D7: no index); an unsigned cursor misses the 5 s shared copy,
+  and `GET /drops` has no statement timeout. Options: copy `kind` onto `drops` at create with an index (a drops
+  migration: every perf test, paid once here); or drive the kit page from `products` with a `drops (product_id,
+  status, start_at)` index (B29 NIT 9's index too); or a statement timeout with a 503 (B12g's timeout, once B12h
+  puts 503s in the contract) — B33 security-privacy MINOR 2 (left), report §6 — B12e, before the pilot (assumed)
 - [ ] Optional: a concurrency test that applies a migration's upgrade under load and checks that the worst wait
-  stays under `lock_timeout` (2 s) plus a margin: asked for 0024 under a join loop; B12e's spec does it for 0025
+  stays under `lock_timeout` (2 s) plus a margin: asked for 0024 under a join loop; B12e's spec does it for its migration
   under a bid loop — B25d concurrency-clock review (optional test), report §6 item 3 — B12e (`tests/concurrency/`),
   optional
 
@@ -2425,10 +2459,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   not breaking; today only the `detail` text of the 422 `guardrail.start_too_soon` and publish's 409 names it, and
   B25e plan D7 kept it out of `GET /config` (the mini-app never creates drops) — B25e contract-keeper NIT 11, report
   §6 — the backend side of V14's first admin-create task, if the console wants it (§2's V14 row)
-- [ ] A shared helper module for the settings tests: `tests/unit/test_b25e_start_lead.py` imports `_deployed` from
+- [x] A shared helper module for the settings tests: `tests/unit/test_b25e_start_lead.py` imports `_deployed` from
   `tests/unit/test_client_config.py`, which imports its own helpers from `tests/unit/test_shared_basics.py` (test
   modules importing each other's helpers; the existing pattern, so B25e kept it) — B25e concurrency-clock NIT 6
-  (left), report §4 — the next task that changes those test files
+  (left), report §4 — the next task that changes those test files — **B33** (`tests/_settings.py`, `f525e12`)
 - [ ] An edge cache for production's shared reads: the reference nginx (`infra/deploy/nginx/`) has no
   `proxy_cache`, so every anonymous drop read still reaches an API process (B31's in-process copy saves the
   database read, not the request). At 10k players a drop's start and close are bursts of the same few reads: a
@@ -2669,13 +2703,26 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] A 422's `errors[].loc` echoes a refused dict key (an unknown or over-long `specs` key), and every route
   shares it through `app/shared/errors.py`: cap or redact keys in `loc` — B29 security-privacy NIT 4 (left) —
   B12b, or the next task that changes `errors.py`
-- [ ] `public_text_problem` lets a bare-domain link (`example.com`) through in names, specs and references; only
-  schemes and `www.` are refused — B29 security-privacy NIT 7 (left) — the next task that changes it
-- [ ] B29's spec lists keys in a different order from the contract; an index on `drops.product_id` if the
-  catalogue grows (`GET /admin/products` counts drops per product) — B29 security-privacy NIT 9 (left) — when
+- [x] `public_text_problem` lets a bare-domain link (`example.com`) through in names, specs and references; only
+  schemes and `www.` are refused — B29 security-privacy NIT 7 (left) — the next task that changes it — **B33** (review fixes: a narrow
+  bare-domain rule in admin product texts, plus combining-mark runs and a name needing a letter or digit)
+- [ ] B29's spec lists keys in a different order from the contract; an index on `drops.product_id` (also an option in ### B12e's kit page row,
+  B33) if the catalogue grows (`GET /admin/products` counts drops per product) — B29 security-privacy NIT 9 (left) — when
   the catalogue passes a few thousand products
 - [ ] `AdminProductCreate`'s text fields carry no `pattern` in the contract (the one-line and no-link rules live
   in the server only) — B29 contract-keeper NIT 3 (left) — with V14's console (F11)
+- [ ] The ingress rig's admin allowlist refuses the test process on this Mac (found in B28b, 5 Dec 2026; predates it):
+  `tests/ingress/test_ingress.py::test_admin_ingress_serves_admin_only` and `test_admin_body_limit`'s "fits" line get
+  nginx's 403 `FORBIDDEN` from the admin listener, with main's template as well as B28b's (conftest writes
+  `allow <host_address>` from the probe's peer; Docker Desktop's address for a host connection seems to differ from
+  the probe's now). The size checks still run (nginx refuses size before the allowlist). Fix the rig's address
+  detection (or allow the Docker host network in the rendered `admin_sources.conf` for tests only) — B28b report §6
+  item 1 — before the next `tests/ingress` run counts as green
+- [ ] TDD §0 row 1 ("max cost per drop … ETB 168", l.24) and the live room line ("spent ETB x / 168", ~l.763) read as
+  one figure for every drop; since the owner's V3 call (5 Dec 2026) each drop has its own `maxSpendSantim` and 168 is
+  the default terms (TDD l.201 already says so) — B33 plan §6 conflict 2 — the next task that edits `docs/tdd.md`
+- [ ] `MyDropRow.product` carries no `kind` or `items` (B33 plan D8: not in the confirmed shapes) — only if
+  drop-frontend asks for a kit badge on Your drops
 - [ ] The funding gate's old-row code: the worker's `drop.postponed` handler, the gate's SMS lines (`POSTPONED`,
   `POSTPONED_REFUND` without `startAt`, `app/core/notices.py`), and the tests that use
   `tests/_drops.legacy_gate_postpone`. The tests that use `tests/_drops.as_migrator_without` with `STATUS_GUARD` go
@@ -2736,7 +2783,8 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   `registrations/service.py:299`), so `test_live_join_holds_the_drop_exclusively` and
   `test_pre_start_join_shares_the_drop` fail with a `TypeError` (the join never reaches its play check). Test-only:
   take `safer_play: bool = True` and pass it on — found by B12c's run (report §3, §6 item 7), pre-existing — the
-  quiet slot's gate first, or the next task that touches the join or that file
+  quiet slot's gate first, or the next task that touches the join or that file; seen failing again by two of B33's
+  reviewers (5 Dec 2026)
 - [ ] The hourly SMS budget (`app/adapters/sms/budget.py`) counts in each process's memory while Redis is down
   (`RateLimiter`, ADR-011), so N processes may send up to N× the owner's numbers for that spell; its fixed
   windows also let a burst at a window's edge reach 2× in an hour (AfroMessage's plan caps the day). If too loose

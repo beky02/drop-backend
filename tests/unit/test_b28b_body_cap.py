@@ -44,7 +44,7 @@ from app.shared.db import create_engine
 from app.shared.logging import RequestIdMiddleware
 from app.shared.shared_reads import SharedReadCache
 from tests._keys import APP_ID, KeySet, mock_telebirr
-from tests.unit.test_client_config import _deployed
+from tests._settings import deployed
 from tools.admin_token import load_signing_key, mint_admin_token
 
 PUBLIC, ADMIN = PUBLIC_MAX_BODY_BYTES, ADMIN_MAX_BODY_BYTES
@@ -519,7 +519,8 @@ def test_the_cap_sits_inside_the_guards(telebirr_keys: KeySet) -> None:
         assert client.post("/v1/admin/drops", headers=JSON, **_body(4097, "length")).status_code == 413
 
 
-@pytest.mark.parametrize("char", ["a", "\u1200", "\U0001f600"], ids=["ASCII", "Amharic", "4-byte"])
+# 4-byte: U+20000, a letter (CJK Extension B): since B33 a name needs a letter or a digit
+@pytest.mark.parametrize("char", ["a", "\u1200", "\U00020000"], ids=["ASCII", "Amharic", "4-byte"])
 def test_a_product_at_every_maximum_fits_the_admin_cap(char: str) -> None:
     """The owner (5 Dec 2026): 128 KiB on the admin surface, because 64 KiB refused valid products. An
     `AdminProductCreate` with every field at its maximum, sent as UTF-8 JSON (pretty-printed, as Postman may),
@@ -562,7 +563,7 @@ def test_staging_and_production_take_only_the_contracts_numbers(
     monkeypatch: pytest.MonkeyPatch, env: str
 ) -> None:
     """D6: lower refuses what the contract (and nginx) accepts; higher misses the 413 staging relies on."""
-    _deployed(monkeypatch, env)
+    deployed(monkeypatch, env)
     settings = Settings(_env_file=None)
     assert (settings.public_max_body_bytes, settings.admin_max_body_bytes) == (PUBLIC, ADMIN)
     for name, contract in (("PUBLIC_MAX_BODY_BYTES", PUBLIC), ("ADMIN_MAX_BODY_BYTES", ADMIN)):

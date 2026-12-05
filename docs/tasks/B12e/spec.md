@@ -1,4 +1,4 @@
-# B12e — The money triggers (migration 0025)
+# B12e — The money triggers (its migration: the next free revision when it starts)
 
 **Status:** split from B12c at its plan gate (3 Dec 2026, the project-lead's split, the owner's standing approval
 of 27 Nov 2026; B12c's plan §0). Not started.
@@ -24,9 +24,9 @@ pay for it, measured.
   IN ('AWARDED','FULFILLED','FORFEITED')`, and a trigram index on `products.name` if search grows; a B12 load
   scenario for the Winners tab rush. `drops` is a bid-transaction table, so B13d's every-perf-test run is paid once
   here with the trigger.
-- **Optional:** a concurrency test that applies 0025's upgrade while a bid loop runs, and checks that the worst bid
+- **Optional:** a concurrency test that applies its upgrade while a bid loop runs, and checks that the worst bid
   wait stays under `lock_timeout` (2 s) plus a margin (B25d concurrency-clock's optional test, for 0024 under a
-  join loop, done for 0025).
+  join loop, done for its migration).
 - **Only on the owner's yes** (BACKLOG §3, B18a ledger-money MINOR 3): revoke `drop_app`'s INSERT/UPDATE on
   `free_tokens` in the same migration (token test helpers then write as the migrator).
 

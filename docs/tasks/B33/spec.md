@@ -3,6 +3,10 @@
 **Status:** proposed 5 Dec 2026 by /pm, from the V3 joint plan (`docs/v3-joint-plan.md`). The owner asked /pm to plan
 the new Home and sign-in design with drop-frontend's PM. drop-frontend's PM confirmed these shapes on 5 Dec 2026 (step
 3; their lanes F77 and F78 build on them). The owner's V3 calls are in the plan's "The owner's decisions".
+Done: merged into main `74a2903` (5 Dec 2026). Kits as a product kind with items and a `kind` filter on `GET /drops`; the winner receipt's
+`registeredCount` and `entryFeeSantim`; launch mode in `GET /config` (`display`); `DropSummary.maxSpendSantim`;
+five new categories; the shared reads' server-time rule. Contract 0.13.41 (patch, additive), migration
+0025_product_kinds. `make gate` and every perf test owed (BACKLOG §3).
 **Depends on:** B29 (merged `cbdc5a9`: admin product create) and B31 (merged `589980a`: the shared, token-less public
 reads).
 **Read first:**
