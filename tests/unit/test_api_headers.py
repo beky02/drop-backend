@@ -225,6 +225,7 @@ SHARED = [
     ("/v1/drops/by-code/x", 5),  # a non-code is a 404: only its 200 could be shared, and it has none
     (f"/v1/drops/{DROP}/result", 30),
     ("/v1/winners", 10),
+    ("/v1/polls/current", 30),  # B34a (0.13.43)
 ]
 
 
@@ -278,6 +279,10 @@ def test_a_routes_no_store_wins(path: str, max_age: int) -> None:
         "/v1/me",
         "/v1/winners/x",
         "/v1/public/drops/x/log.csv",
+        "/v1/polls",  # B34a: only the current poll
+        "/v1/polls/current/x",
+        f"/v1/polls/{DROP}",
+        f"/v1/polls/{DROP}/votes",
     ],
 )
 def test_other_paths_are_never_shared(path: str) -> None:
@@ -286,7 +291,12 @@ def test_other_paths_are_never_shared(path: str) -> None:
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
 def test_a_write_is_never_shared(method: str) -> None:
-    for path in ("/v1/drops/by-code/DR-7K2Q9", f"/v1/drops/{DROP}/registrations", "/v1/winners"):
+    for path in (
+        "/v1/drops/by-code/DR-7K2Q9",
+        f"/v1/drops/{DROP}/registrations",
+        "/v1/winners",
+        "/v1/polls/current",
+    ):
         assert _cache_headers(_scope(path, method=method), 200) == [NO_STORE]
 
 

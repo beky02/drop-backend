@@ -1,6 +1,6 @@
 """Admin bodies: `AdminDropCreate`, the lifecycle command body, `AdminDropRow`, `AdminApproval`
 (openapi 0.5.0); B16a's user search and test credit (0.13.5); B29's catalogue product (0.13.33), B33's kits
-(0.13.41).
+(0.13.41), B34a's polls (0.13.43).
 
 Request bodies are exact (`ApiInput`). The ladder and entry fee are only typed here: their ranges are
 guardrails (→ 422 `LADDER_INVALID` + `reason`), checked by `modules/drops` with `core.fees` (plan D2). The
@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 import unicodedata
 import uuid
+from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
@@ -23,7 +24,9 @@ from pydantic import (
     model_validator,
 )
 
-from app.core.clock import Phase
+from app.core.clock import Phase, from_ms, to_ms
+from app.core.polls import MAX_OPTIONS as POLL_MAX_OPTIONS
+from app.core.polls import MIN_OPTIONS as POLL_MIN_OPTIONS
 from app.core.reports import funding_ratio_x10000
 from app.core.schedule import PhaseKind
 from app.modules.approvals.interface import Approval
@@ -41,6 +44,8 @@ from app.modules.drops.interface import (
     ProductKind,
     ProductSpec,
 )
+from app.modules.polls.interface import MAX_SPAN as POLL_MAX_SPAN
+from app.modules.polls.interface import Poll, PollSpec, public_poll
 from app.shared.redaction import public_text_problem
 from app.shared.schemas import ApiDateTime, ApiInput, ApiModel, ApiUuid, UtcMs
 
@@ -453,4 +458,97 @@ def product_out(product: CatalogueProduct) -> dict[str, Any]:
         stock=product.stock,
         created_at=product.created_at,
         drop_count=product.drop_count,
+    ).model_dump(mode="json", by_alias=True)
+
+
+# ---------------------------------------------------------------- B34a: polls
+class AdminPollOptionIn(ApiInput):
+    label: Name  # a product name's rules (B29, B33): one line, a letter or a digit, no personal data or links
+
+
+class AdminPollCreateIn(ApiInput):
+    """`AdminPollCreate` (B34a, plan D7): 2–6 options with distinct labels (ignoring case, spacing and
+    look-alike forms: 422 at `[body, options]`); `opensAt < endsAt <= opensAt + 90 days` (422 at
+    `[body, endsAt]`). `endsAt` after the database clock is `modules/polls`' check (it reads the clock). Times
+    are kept to the millisecond."""
+
+    title: Name
+    opens_at: ApiDateTime
+    ends_at: ApiDateTime
+    options: list[AdminPollOptionIn] = Field(min_length=POLL_MIN_OPTIONS, max_length=POLL_MAX_OPTIONS)
+
+    @field_validator("ends_at")
+    @classmethod
+    def _after_the_opening(cls, ends_at: datetime, info: ValidationInfo) -> datetime:
+        opens_at = info.data.get("opens_at")  # absent when its own check failed: that 422 is enough
+        if opens_at is not None and not _ms(opens_at) < _ms(ends_at) <= _ms(opens_at) + POLL_MAX_SPAN:
+            raise ValueError("endsAt comes after opensAt, at most 90 days after it")
+        return ends_at
+
+    @field_validator("options")
+    @classmethod
+    def _distinct_labels(cls, options: list[AdminPollOptionIn]) -> list[AdminPollOptionIn]:
+        """Two labels that look the same split the vote (security review n2): compared as players see them,
+        NFKC, case folded, runs of spaces as one (`Galaxy  A17`, a no-break space, a fullwidth letter)."""
+        seen = [" ".join(unicodedata.normalize("NFKC", o.label).casefold().split()) for o in options]
+        if len(set(seen)) != len(seen):
+            raise ValueError("each option needs its own label (ignoring case, spacing and look-alike forms)")
+        return options
+
+    def spec(self) -> PollSpec:
+        return PollSpec(
+            title=self.title,
+            opens_at=_ms(self.opens_at),
+            ends_at=_ms(self.ends_at),
+            labels=tuple(o.label for o in self.options),
+        )
+
+
+def _ms(value: datetime) -> datetime:
+    """Floored to the millisecond, as every clock column is kept (0026's CHECKs)."""
+    return from_ms(to_ms(value))
+
+
+class AdminPollOptionOut(ApiModel):
+    id: uuid.UUID
+    label: str
+    votes: int
+    percent: int
+
+
+class AdminPollOut(ApiModel):
+    """`AdminPoll` (B34a): `Poll`'s members, the status by the database clock, the times."""
+
+    id: uuid.UUID
+    title: str
+    status: Literal["DRAFT", "OPEN", "CLOSED"]
+    opens_at: UtcMs
+    ends_at: UtcMs
+    opened_at: UtcMs | None
+    closed_at: UtcMs | None
+    created_at: UtcMs
+    total_votes: int
+    options: list[AdminPollOptionOut]
+
+
+def admin_poll_out(poll: Poll, now: datetime) -> dict[str, Any]:
+    """`AdminPoll` JSON at `now` (the database clock): an OPEN poll past its end reads CLOSED, closed at its
+    end."""
+    status = poll.status_at(now)
+    closed_at = poll.closed_at if poll.closed_at is not None or status != "CLOSED" else poll.ends_at
+    shares = public_poll(poll)["options"]
+    return AdminPollOut(
+        id=poll.id,
+        title=poll.title,
+        status=status,
+        opens_at=poll.opens_at,
+        ends_at=poll.ends_at,
+        opened_at=poll.opened_at,
+        closed_at=closed_at,
+        created_at=poll.created_at,
+        total_votes=poll.total_votes,
+        options=[
+            AdminPollOptionOut(id=o.id, label=o.label, votes=o.votes, percent=s["percent"])
+            for o, s in zip(poll.options, shares, strict=True)
+        ],
     ).model_dump(mode="json", by_alias=True)

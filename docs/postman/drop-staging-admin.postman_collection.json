@@ -1,6 +1,6 @@
 {
   "info": {
-    "name": "DROP staging admin (B29)",
+    "name": "DROP staging admin (B29, B34a)",
     "description": "The staging admin API at its own URL, the drop-staging-admin web service on Render (B28a; docs/runbooks/render-staging.md, From Postman). Set baseUrl to the URL shown on that service's Render page, exactly (never the name typed from memory: if Render added a suffix, the plain name may be someone else's service, and the token would go to them). Until baseUrl is set, every request stops before it is sent. No tunnel. Holds no token or key: keep the token from `make -s staging-admin-token ROLE=OPS TTL=900` in Postman's Vault, or in adminToken's current value only. The token is the only guard in front of these routes: never share it, a workspace with it, or an export holding it.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
@@ -57,6 +57,18 @@
     },
     {
       "key": "registrationOpensAt",
+      "value": ""
+    },
+    {
+      "key": "pollId",
+      "value": ""
+    },
+    {
+      "key": "pollOpensAt",
+      "value": ""
+    },
+    {
+      "key": "pollEndsAt",
       "value": ""
     }
   ],
@@ -291,6 +303,140 @@
             "v1",
             "admin",
             "drops"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Polls 1. Make a poll (DRAFT)",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// B34a: shown from now (once opened) for 7 days; endsAt must be after the server's clock, at most 90 days after opensAt",
+              "const now = Date.now();",
+              "pm.collectionVariables.set('pollOpensAt', new Date(now).toISOString());",
+              "pm.collectionVariables.set('pollEndsAt', new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString());"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 201) { pm.collectionVariables.set('pollId', pm.response.json().id); }"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}",
+            "description": "A fresh UUID per send; to retry the same request, put the first try's UUID here"
+          }
+        ],
+        "description": "2-6 options, in the order players see them; labels and the title in one language, a product name's rules. A poll is never changed: a mistake is a new poll (close the DRAFT).",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"title\": \"December's prize\",\n  \"opensAt\": \"{{pollOpensAt}}\",\n  \"endsAt\": \"{{pollEndsAt}}\",\n  \"options\": [\n    {\n      \"label\": \"Galaxy A17 128 GB\"\n    },\n    {\n      \"label\": \"43-inch Smart TV\"\n    },\n    {\n      \"label\": \"Air fryer\"\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{baseUrl}}/v1/admin/polls",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "admin",
+            "polls"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Polls 2. Open the poll",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}",
+            "description": "A fresh UUID per send; to retry the same request, put the first try's UUID here"
+          }
+        ],
+        "description": "No body. 409 INVALID_STATE while another poll is open (close it first), or past its endsAt. Players see it from opensAt (GET /v1/polls/current, up to 30 s later).",
+        "url": {
+          "raw": "{{baseUrl}}/v1/admin/polls/{{pollId}}/open",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "admin",
+            "polls",
+            "{{pollId}}",
+            "open"
+          ]
+        }
+      }
+    },
+    {
+      "name": "Polls 3. Close the poll",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}",
+            "description": "A fresh UUID per send; to retry the same request, put the first try's UUID here"
+          }
+        ],
+        "description": "No body. Closes an open poll early (or sets a DRAFT aside). A poll also closes on its own at endsAt. Votes are kept.",
+        "url": {
+          "raw": "{{baseUrl}}/v1/admin/polls/{{pollId}}/close",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "admin",
+            "polls",
+            "{{pollId}}",
+            "close"
+          ]
+        }
+      }
+    },
+    {
+      "name": "List polls (results)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "description": "The 20 newest polls with their totals per option (votes, percent). Totals only.",
+        "url": {
+          "raw": "{{baseUrl}}/v1/admin/polls",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "v1",
+            "admin",
+            "polls"
           ]
         }
       }

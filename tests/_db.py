@@ -34,6 +34,9 @@ MIG_DB = "drop_mig"
 
 # Every table except the ones the migration seeds (feature_flags, deployment, notification_cursor).
 DATA_TABLES = (
+    "poll_votes",  # B34a (0026)
+    "poll_options",
+    "polls",
     "inbox_notifications",  # B22a (0019)
     "inbox_outbid_progress",
     "otp_sends",  # B16 (0014)

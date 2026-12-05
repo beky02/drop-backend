@@ -189,6 +189,7 @@ async def _all_waiting(tasks: list[asyncio.Task[Any]], route: Route, calls: int)
         ("/v1/drops/by-code/result", 5),  # the by-code route (a 404), never a result
         ("/v1/drops/0190d5c2-0000-7000-8000-000000000001/result", 30),
         ("/v1/winners", 10),
+        ("/v1/polls/current", 30),  # B34a
     ],
 )
 def test_shared_reads_table(path: str, max_age: int) -> None:
@@ -209,6 +210,9 @@ def test_shared_reads_table(path: str, max_age: int) -> None:
         "/v1/drops/by-code/x/y",
         "/v1/drops/x/result/y",
         "/v1/winners/x",
+        "/v1/polls",  # B34a: only the current poll
+        "/v1/polls/current/x",
+        "/v1/polls/x/votes",
         "/v1/me/drops",
         "/v1/public/drops/x/log.csv",
         "/prefix/v1/drops",

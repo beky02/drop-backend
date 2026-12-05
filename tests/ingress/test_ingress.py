@@ -124,6 +124,10 @@ def test_public_prefixes_reach_the_api(fresh: Edge, method: str, path: str) -> N
         "/v1/mex",
         "/v1/winners/",  # B23a: the exact path only
         "/v1/winnersx",
+        "/v1/polls",  # B34a: the current poll's exact path only (the vote's comes with B34b)
+        "/v1/polls/",
+        "/v1/polls/currentx",
+        f"/v1/polls/{uuid.UUID(int=1)}/votes",
         "/metrics",
         "/v1/webhooks/other",
         "/v1/awards",
@@ -430,6 +434,18 @@ def test_the_winners_location_logs_emerg_only() -> None:
     assert '"~^GET:/v1/winners$" $binary_remote_addr;' in text
 
 
+def test_the_poll_location_is_proxied_without_the_log_reads_limit() -> None:
+    """B34a (security review m2): `GET /v1/polls/current` is proxied (exact path) with no per-address limit,
+    as `/v1/drops`: the Home reads it on every open and carrier NAT shares addresses."""
+    text = (NGINX_DIR / "templates" / "drop-public.conf.template").read_text()
+    (line,) = [ln for ln in text.splitlines() if "location = /v1/polls/current" in ln]
+    assert "proxy_api.conf" in line and "limit_req" not in line
+    assert (
+        "/v1/polls"
+        not in text.split('map "$request_method:$uri" $drop_log_read_key {', 1)[1].split("}", 1)[0]
+    )
+
+
 def test_the_handle_check_and_share_locations_log_emerg_only() -> None:
     """B23e: `/v1/handles/check?handle=` is typed text, and a share link may carry whatever query a messenger
     added; an error line quotes the request with its query: only EMERG is logged there, as `/v1/winners`."""
@@ -494,6 +510,9 @@ def test_public_log_reads_are_limited_per_address(fresh: Edge) -> None:
         assert int(limited.headers["retry-after"]) >= 1
     bid = fresh.request("POST", f"/v1/drops/{drop}/bids", headers=JSON, body=b"{}")
     assert bid.from_api  # never limited by the log-read zone (401 here: no session)
+    for _ in range(3):  # B34a (security review m2): the current poll isn't a log read, even in this window
+        polls = fresh.request("GET", "/v1/polls/current")
+        assert polls.from_api and polls.status == 200, (polls.status, polls.body[:200])
 
 
 # ------------------------------------------------------------------ B23e: the share host

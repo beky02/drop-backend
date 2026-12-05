@@ -20,6 +20,7 @@ PATHS = {
     "`GET /drops/by-code/{code}`": "/drops/by-code/{code}",
     "`GET /drops/{dropId}/result`": "/drops/{dropId}/result",
     "`GET /winners`": "/winners",
+    "`GET /polls/current`": "/polls/current",  # B34a (0.13.43)
 }
 
 
@@ -62,9 +63,10 @@ def test_the_rule_names_every_shared_read_with_its_n(contract: dict[str, Any]) -
     (drop_n,) = drops
     winners, result = _n("`GET /winners`"), _n("`GET /drops/{dropId}/result`")
     assert (
-        f"N is {drop_n} for the drop lists, a drop and by-code, {winners} for `GET /winners` and "
+        f"N is {drop_n} for the drop lists, a drop and by-code, {winners} for `GET /winners`, "
         f"{result} for a result"
     ) in rule
+    assert f"and {_n('`GET /polls/current`')} for `GET /polls/current`." in rule  # B34a
     assert "never above 60" in rule and all(r.max_age_s <= 60 for r in SHARED_READS)
     assert "**without an Authorization header**" in rule
     assert f"`Vary: {SHARED_VARY[1].decode()}`" in rule

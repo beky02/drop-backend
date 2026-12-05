@@ -3,6 +3,8 @@
 **Status:** proposed 5 Dec 2026 by /pm, from the V3 joint plan (`docs/v3-joint-plan.md`, Q4). **The owner's direct
 answer, in /pm's session (5 Dec 2026):** "lets have the vote". drop-frontend builds the Home's vote section as F81 on
 this task.
+**Split (5 Dec 2026, at the plan gate):** B34a (`docs/tasks/B34a/`: the tables, admin, `GET /polls/current`; contract
+0.13.43) and B34b (`docs/tasks/B34b/spec.md`: the vote, `Me.openPollChoice`; 0.13.44). F81 starts after B34b.
 **Depends on:** B31 (merged `589980a`: shared, token-less public reads and the `Cache-Control` rule).
 **Read first:**
 - CLAUDE.md: rules 2, 4, 5, 6, 7 and 11, the architecture boundaries (a new module reaches others only through
