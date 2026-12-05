@@ -23,6 +23,7 @@ from tests._api import CONSENT_VERSION, ApiRig, age_refresh_tokens, start_api, s
 from tests._bidders import Bidder, live_drop, make_bidders, post_bid, snapshot_counts
 from tests._db import DbUrls, set_test_flags
 from tests._keys import KeySet
+from tests._polls import insert_poll
 
 pytestmark = pytest.mark.slow
 
@@ -178,6 +179,29 @@ async def test_me_writes_over_limit(make_rig: Rig, route: str) -> None:
         other = "me_preferences" if route != "me_preferences" else "me_consent"
         # one bucket for every /me write: the first (another route) uses it up
         await _over(rig, lambda: _me_write(rig, a, other), lambda: _me_write(rig, a, route))
+
+
+async def test_the_poll_vote_shares_the_me_writes_bucket(make_rig: Rig) -> None:
+    """B34b plan D3: the vote counts against the one `/me/*` writes bucket per user, both ways: after another
+    `/me` write it gets 429 with nothing written (no vote, no key); after a vote, another `/me` write does."""
+    async with make_rig(rate_limit_me_writes_count=1) as rig:
+        a = await _bidder(rig)
+        async with rig.engine.begin() as conn:
+            poll_id, options = await insert_poll(conn)
+            await conn.execute(text("UPDATE polls SET status = 'OPEN' WHERE id = :id"), {"id": poll_id})
+
+        async def vote() -> httpx.Response:
+            body = {"optionId": str(options[0])}
+            resp: httpx.Response = await rig.client.post(
+                f"/v1/polls/{poll_id}/votes", json=body, headers=a.headers()
+            )
+            return resp
+
+        await _over(rig, lambda: _me_write(rig, a, "me_preferences"), vote)
+        assert rig.redis is not None
+        await rig.redis.flushdb()
+        await _over(rig, vote, lambda: _me_write(rig, a, "me_preferences"))
+        assert (await snapshot_counts(rig.engine))["poll_votes"] == 1
 
 
 async def _opt_out(rig: ApiRig, bidder: Bidder) -> httpx.Response:

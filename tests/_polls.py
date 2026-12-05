@@ -1,5 +1,5 @@
-"""B34a helpers: polls made through the admin API or straight in the database, votes as rows (B34b's route
-isn't built yet), and moving a poll's times as the container's superuser.
+"""B34a helpers: polls made through the admin API or straight in the database, votes as rows, and moving a
+poll's times as the container's superuser. B34b: `post_vote`, a vote through the route.
 
 `guard_poll` refuses any change to a poll's times, even by the owner, and `guard_poll_vote` refuses a vote
 outside them: a test that needs an ended or not-yet-open poll moves its times with
@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
+import httpx
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, create_async_engine
 
@@ -92,7 +93,7 @@ async def insert_poll(
 
 
 async def vote(conn: AsyncConnection, poll_id: uuid.UUID | str, option_id: uuid.UUID | str) -> str:
-    """A new player's vote as a row (B34b's route will write it). Returns the voter's id."""
+    """A new player's vote as a row (`post_vote` goes through the route). Returns the voter's id."""
     user_id = await insert_user(conn)
     await conn.execute(
         text("INSERT INTO poll_votes (poll_id, option_id, user_id) VALUES (:p, :o, :u)"),
@@ -134,4 +135,20 @@ async def end_poll(admin_url: str, poll_id: uuid.UUID | str, now: datetime) -> N
     """The poll's end passed a minute ago (it opened an hour before)."""
     await move_times(
         admin_url, poll_id, opens_at=now - timedelta(hours=1), ends_at=now - timedelta(minutes=1)
+    )
+
+
+async def post_vote(
+    api: ApiRig,
+    session: dict[str, Any] | None,
+    poll_id: uuid.UUID | str,
+    option_id: uuid.UUID | str,
+    key: uuid.UUID | None = None,
+) -> httpx.Response:
+    """B34b: `POST /v1/polls/{poll_id}/votes` as `session` (None: a guest) with `{optionId}`."""
+    headers = (
+        {"Idempotency-Key": str(key or uuid.uuid4())} if session is None else api.write_headers(session, key)
+    )
+    return await api.client.post(
+        f"/v1/polls/{poll_id}/votes", json={"optionId": str(option_id)}, headers=headers
     )

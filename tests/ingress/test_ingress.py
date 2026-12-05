@@ -99,6 +99,8 @@ def assert_problem(r: Response, status: int, code: str) -> None:
         ("POST", "/v1/auth/logout"),
         ("GET", "/v1/handles/check?handle=abebe"),
         ("GET", "/v1/handles/suggest"),
+        ("POST", f"/v1/polls/{uuid.UUID(int=1)}/votes"),  # B34b: the vote's exact path (401 here: no session)
+        ("POST", "/v1/polls/0000000A-000B-400C-800D-00000000000E/votes"),  # either case
         ("GET", "/v1/drops?status=live%2F"),  # an escape in the query, not the path, is the API's to judge
         ("GET", "/v1/drops?status=live&x=/../"),  # so is a dot segment there
     ],
@@ -124,10 +126,17 @@ def test_public_prefixes_reach_the_api(fresh: Edge, method: str, path: str) -> N
         "/v1/mex",
         "/v1/winners/",  # B23a: the exact path only
         "/v1/winnersx",
-        "/v1/polls",  # B34a: the current poll's exact path only (the vote's comes with B34b)
+        "/v1/polls",  # B34a, B34b: the current poll's and the vote's exact paths only
         "/v1/polls/",
         "/v1/polls/currentx",
-        f"/v1/polls/{uuid.UUID(int=1)}/votes",
+        "/v1/polls/x/votes",
+        f"/v1/polls/{uuid.UUID(int=1)}",
+        f"/v1/polls/{uuid.UUID(int=1)}/",
+        f"/v1/polls/{uuid.UUID(int=1)}/votesx",
+        f"/v1/polls/{uuid.UUID(int=1)}/votes/",
+        f"/v1/polls/{uuid.UUID(int=1)}/votes/x",
+        f"/v1/polls/{uuid.UUID(int=1).hex}/votes",  # unhyphenated
+        f"/v1/polls/x{uuid.UUID(int=1)}/votes",
         "/metrics",
         "/v1/webhooks/other",
         "/v1/awards",
@@ -440,6 +449,21 @@ def test_the_poll_location_is_proxied_without_the_log_reads_limit() -> None:
     text = (NGINX_DIR / "templates" / "drop-public.conf.template").read_text()
     (line,) = [ln for ln in text.splitlines() if "location = /v1/polls/current" in ln]
     assert "proxy_api.conf" in line and "limit_req" not in line
+    assert (
+        "/v1/polls"
+        not in text.split('map "$request_method:$uri" $drop_log_read_key {', 1)[1].split("}", 1)[0]
+    )
+
+
+def test_the_vote_location_is_exact_and_unlimited() -> None:
+    """B34b: the vote's path is proxied by an exact, anchored UUID pattern, with no per-address limit (it is
+    authenticated and in the API's per-user `/me/*` writes bucket), and it isn't a log read."""
+    text = (NGINX_DIR / "templates" / "drop-public.conf.template").read_text()
+    pattern = "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"
+    head = f'    location ~ "^/v1/polls/{pattern}/votes$" {{'
+    assert head in text
+    block = text.split(head, 1)[1].split("\n    }", 1)[0]
+    assert "include /etc/nginx/drop/proxy_api.conf;" in block and "limit_req" not in block
     assert (
         "/v1/polls"
         not in text.split('map "$request_method:$uri" $drop_log_read_key {', 1)[1].split("}", 1)[0]
