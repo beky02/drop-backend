@@ -139,6 +139,7 @@ async def test_the_read_is_capped_per_process(api: ApiRig) -> None:
         _busy(await api.client.get(PATH + "?x=1"))
         _busy(await api.client.get(PATH, headers={"Authorization": "Bearer junk"}))
         assert (await api.client.get(PATH)).status_code == 200  # the Home's own read still goes through
+        assert (await api.client.get(PATH + "?&")).status_code == 200  # the cache's key with no query, too
     async with shared.slot(), shared.slot():
         _busy(await api.client.get(PATH))
         assert (await api.client.get(PATH, headers=api.bearer(session))).status_code == 200

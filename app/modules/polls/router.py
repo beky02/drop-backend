@@ -27,7 +27,7 @@ from app.shared.errors import ErrorCode, ProblemError
 from app.shared.json_body import JsonRoute
 from app.shared.ratelimit import InFlightCap
 from app.shared.schemas import ApiModel
-from app.shared.shared_reads import has_authorization
+from app.shared.shared_reads import has_authorization, normal_query
 
 router = APIRouter(route_class=JsonRoute)
 
@@ -58,7 +58,9 @@ class CurrentPollOut(BaseModel):
 def _cap(request: Request) -> InFlightCap:
     """The cap this request counts against (module docstring), made on the first read (no await between the
     check and the set)."""
-    storable = not has_authorization(request.scope) and not request.scope.get("query_string")
+    # as the cache decides (security re-read NIT 1): `?&` is the read with no query, a key it keeps
+    query = normal_query(bytes(request.scope.get("query_string", b"")), frozenset())
+    storable = not has_authorization(request.scope) and query == b""
     name = SHARED_CAP if storable else OTHER_CAP
     cap = getattr(request.app.state, name, None)
     if cap is None:
