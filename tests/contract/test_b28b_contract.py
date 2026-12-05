@@ -31,8 +31,8 @@ def test_the_ingress_paragraph_names_the_apis_own_cap(contract_full: dict[str, A
     assert (public, admin) == (16 * 1024, 128 * 1024)
     said = (
         "- Body size (0.13.42): The API caps request bodies itself as well, at the same numbers, wherever it "
-        f"runs: a body over 16 KiB ({public:,} bytes), or over 128 KiB ({admin:,}) on the admin endpoints, is "
-        "answered 413 `VALIDATION` before the token, the Idempotency-Key or the body is checked, so nothing "
+        f"runs: a body over 16 KiB ({public:,} bytes), or over 128 KiB ({admin:,}) on the admin endpoints, "
+        "is answered 413 `VALIDATION` before the token, the Idempotency-Key or the body is checked, so nothing "
         "was changed. This holds on any path the API's own 404 rules let through, served or not"
     )
     assert said in info
