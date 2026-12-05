@@ -5,6 +5,17 @@ approved yet.
 **The owner, 3 Dec 2026** (via /pm, relayed by drop-frontend's PM): **no gateway plan upgrade for now** ("B31
 only"). Measure and report the free plan's share of the drops (its CPU, the 15-minute sleep) as a recommendation
 for later; whatever this task recommends for now must work on the free plan.
+Done: merged into main `9fa69b2` (5 Dec 2026). Measured from drop-frontend's two 4 Dec room logs and the owner's
+Render logs for 3–4 Dec (the gateway's unfiltered, the API's; Metrics and the health check path not collected). No
+socket was replaced by the network or the server. The 7 slow pongs (1.0–2.9 s) were delayed outside the gateway, not
+in it: no `live_loop_stalled` in 2 h 12 min of uptime through three drops, so the free plan's 0.1 CPU did not hold it
+up for 1 s or more. Outside it: the tab itself (its Mac was running another task's tests in the same 20 minutes,
+exact times unknown: a weak lead, not proof) or the network path; the logs can't tell which. The slow reads (1.1–1.3 s,
+20:14:30Z) stay open (the tab's Mac, the path, or the API's side; the API can't time itself). No code change:
+uvicorn's WebSocket ping keeps its defaults; the runbook's "live room shows offline" and "drops after a quiet spell"
+rows say what the measurement showed. The reviews' residuals were not seen on staging and stay in BACKLOG §4 (plan
+D2); K stays owed (§3); the API's own timing is a new §4 row (B12a); a note on the 3 s "stale" rule and the tab's own
+lag went to drop-frontend (§2). No contract, migration, golden file or flag.
 **Depends on:** B30 (merged `de36489`).
 **Waits on:** B30 deployed on Render staging (the owner's deploy: BACKLOG §3's B30 staging row; render-staging.md's
 B30 note) and one live drop there with a few players; drop-frontend's client log for that drop (BACKLOG §2). Not to

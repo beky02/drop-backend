@@ -523,10 +523,11 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   declined (a client timeout 1 s above the server's would push a full staging pool's drain past Render's restart); on
   `05bf43f`: `make check` 4,706 passed, 1 skipped, the slow files by file (13) 128 passed. Merged `de36489`; `make
   gate` and `make perf AB=main` owed (§3). No BLOCKER or MAJOR open. Left: concurrency MINOR 2, partly fixed (about 8
-  s per dead idle connection; draining the pool at the first dead one: §4 B30a); MINOR 4's residual (dead idle
+  s per dead idle connection; draining the pool at the first dead one: §4 No task yet); MINOR 4's residual (dead idle
   connections close one by one, 5 s each, at shutdown, so a stuck gateway's restart may meet Render's 30 s SIGKILL;
   harmless, recorded; the same drain shortens it); security NIT 2 (`/readyz` and `/livez` are public on Render
-  staging, nginx denies them in production: no change); NIT 3 (the probe against a storm on 0.1 CPU: §4 B30a).
+  staging, nginx denies them in production: no change); NIT 3 (the probe against a storm on 0.1 CPU: not exercised
+  on staging by B30a; its load half is §3's K row).
 - [ ] **B31** — reviews on `c636456` (`7f655fd` before the rebase), read-only (they ran alongside the slow files; no reviewer ran tests):
   security-privacy 0 BLOCKER, 0 MAJOR, 2 MINOR, 5 NIT (no protection weakened: a body that shows a mask or a photo
   is never shared, so nothing went to the owner); contract-keeper 0, 0, 4 MINOR, 7 NIT; concurrency-clock 0,
@@ -653,7 +654,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   OWNER line; `/config` shows the placeholder `+251900000000`, and the claim screen tells winners "Calls come
   from +251900000000"), and `SUPPORT_CHAT_URL` if there is a chat — drop-frontend's staging findings, 3 Dec
   2026 — before anyone outside the team plays on staging
-- [ ] drop-frontend: the live client's socket log for one live drop on staging after B30's deploy: each replaced
+- [x] drop-frontend: the live client's socket log for one live drop on staging after B30's deploy: each replaced
   socket's time, the rule that fired (2 missed pongs, 6 s without a message, a `sub` unanswered 5 s), the close code
   and reason, pong round trips over 1 s, the tickets taken; and whether pongs kept arriving during the 2 Dec stuck
   spell, if their log kept it. Their client logs none of this today (assumed from `client.ts`'s `console.error`:
@@ -675,7 +676,18 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   over 1 s (1.03–2.86 s) in 20:10:53–20:11:21Z and 20:15:52–20:17:07Z (no bids in the second), with API reads at
   1.1–1.3 s around 20:14:30Z (normally 130–300 ms). No pause then (/pm: the close is the last bid + 300 s to the
   ms). The original drops didn't reproduce; B30a's scope is now the slow pongs and reads on the free plan (0.1
-  CPU): one shared cause or capacity — enough for B30a's plan; their wasted Home ticket is theirs
+  CPU): one shared cause or capacity — enough for B30a's plan; their wasted Home ticket is theirs. **Done: B30a**
+  (both logs used, report §1–§2; whether pongs kept arriving during the 2 Dec stuck spell: not kept, F62 came after
+  2 Dec; remove at the next close)
+- [ ] drop-frontend (their call; /pm relays B30a report §5 item 3 at the merge): 4 Dec's slow pongs (1.0–2.9 s) were
+  delayed outside the gateway (in the tester's tab, or on the network path; the logs can't tell which), so a
+  paid plan won't remove them. The only client rule they could reach is 3 s without a frame → "stale" (the bid button
+  off, "reconnecting"): about 1–2 s, three times in 8 minutes on a quiet room, if the delay was on the path (if the
+  tab itself stalled, the page froze instead); the replace rules had 1.4–2× headroom. Options: log the tab's own lag
+  beside slow pongs (a 0.5 s timer-drift meter or a long-task observer; round trips by `performance.now()`); log the
+  stale state in F62; the next staging drop on a quiet machine or a phone, with `?livelog=1` on every tester's device
+  and one tester on a second network; a wider stale window if they propose one. Widening loosens TDD §9's 3 s: the
+  owner's call, and drop-backend amends TDD §9 if the owner agrees — B30a report §2.3, §5 item 3 — before the demo
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
   (B09f, B09i, B09k, B09m, login with telebirr)
 - [ ] telebirr's answers to Q1–Q4 (`docs/telebirr.md`) and the legal check — B09 — unblock the real adapter
@@ -1669,15 +1681,11 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   `maxShutdownDelaySeconds: 30`, which may redeploy the worker and the engine with it. In the other order, the old
   gateway answers `/livez` with 404 and Render restarts it every minute. **Rolling the gateway back past B30:** set
   its health check path back to `/healthz` first. Goes with the B25a redeploy (worker first). Then the smoke
-  checklist's `/livez` and `/readyz` lines — render-staging.md's B30 note, security-privacy NIT 4 — before B30a and a
-  demo on Render; closes at the owner's deploy
-- [x] **B31, at its staging deploy** (**done 4 Dec 2026:** /pm saw `s-maxage=5`, `cf-cache-status: DYNAMIC` and
-  `age` on a cached read after the owner's redeploy; remove at the next close) (no migration; the API's code only; `PUBLIC_READ_CACHE_BYTES` isn't in
-  render.yaml, so the 4 MiB default applies). After the API's redeploy, run
-  `curl -sD - -o /dev/null https://drop-staging-api-n5km.onrender.com/v1/drops?status=results`. It should show
-  `cache-control: public, max-age=0, s-maxage=5` and still `cf-cache-status: DYNAMIC`; a HIT would mean a shared
-  cache in front after all (stop and tell the lead). A second read within 5 s carries `age`. Goes with the B25a +
-  B30 redeploy — B31 report §6 — closes at the owner's check
+  checklist's `/livez` and `/readyz` lines — render-staging.md's B30 note, security-privacy NIT 4 — before a demo on
+  Render. **Deployed** (B30a report §2.5, the owner's Render logs): B30's startup order (`live_feed_up` before
+  "Application startup complete") in the 3 Dec 20:40 deploy and every 4 Dec start. The health check path is likely
+  `/livez` (inferred: the 3 Dec 12:59 deploy, still pre-B30 code, "Timed Out" after 15 minutes, as the order above
+  warns), not confirmed — closes at the owner's one look at the gateway's **Settings** → Health Check Path
 - [ ] **B25d, at its staging deploy** (migration 0024, no contract change), per render-staging.md step 4's 0024
   note: (1) the pre-check first (0024's `PRE_DEPLOY_CHECK`, the same SQL as in the runbook) must print `0 | 0 | 0`;
   anything else, stop and ask; (2) one push with the pending B29 + B25a + B30 + B31 redeploy (or B25a's commit
@@ -1760,7 +1768,8 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
 - [ ] **B30:** `make load SCENARIO=k` after B30: the capacity knee with `bounded()`'s task per read and the probe's
   permits under a connect storm (concurrency MINOR 3's `storm_served`, security NIT 3). Needs the load viewers on
   session tickets first (§4 No task yet: K's spectator tickets answer 401 since B21a); run it as B21a's K re-measure.
-  AC power, alone (`tools/heavy.py`) — B30 report §6, B30a — before the pilot
+  AC power, alone (`tools/heavy.py`). Staging didn't test it: B30a saw no `live_stuck` and no restart with up to three
+  players on 4 Dec, and a handful of sockets is no storm — B30 report §6, B30a report §4 — before the pilot
 - [ ] **B31** (merged `589980a`): `make gate` owed at the owner's word (27 Nov 2026). DRY=1
   (`DIFF=1f2196c..9ae22b0`, before the rebase, run by the lead at the close): 16 changed paths, 151 of 186 slow files (2,437 of 2,981
   slow tests: the change to `tests/_api.py` reaches every suite built on the rig). Ran instead: B31's §1 row.
@@ -2103,26 +2112,20 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 - [ ] Optional: a race test of the photo consent against the forfeit job and DELIVERED (all serialize on the drop
   row: correct by construction) — B23c concurrency-clock NIT 4 (left), report §4 — B23f, with its publish path
 
-### B30a (B30's part B: measure on staging, then recommend)
+### B30a (done: its three open rows moved to No task yet; remove this heading and its ticked row at the next close)
 
-- [ ] Drain the gateway's idle pool at the first dead connection, so a pool of dead connections (up to 10 on staging)
-  no longer keeps the probe failing about a minute (now about 8 s each: 5 s ping, 2 s close, 1 s retry) and shutdown
-  no longer closes them one by one at 5 s each; how is that task's plan — B30 concurrency-clock MINOR 2 (partly fixed
-  in `ecc97a1`) and MINOR 4's residual, report §6 — B30a measures it on staging (`live_probe_failed`'s `failures`,
-  `failing_for_s`); the code goes in the task it recommends
-- [ ] The probe against a connect storm on the free plan's 0.1 CPU: whether a reconnect burst ever reaches
+- [x] The probe against a connect storm on the free plan's 0.1 CPU: whether a reconnect burst ever reaches
   `live_stuck` (Render restarting a busy gateway) despite `storm_served` — B30 security-privacy NIT 3,
-  concurrency-clock MINOR 3, report §6 — B30a (staging's lines), with `make load SCENARIO=k` (§3)
-- [ ] `LOBBY_TICK_MS` as a setting (`GATEWAY_LOBBY_TICK_MS`; a module constant now). Its trigger (the next task that
-  changes the gateway's settings) fired in B30, which didn't take it: not on the stuck path (B30 plan §2) — B21a
-  report §8 — the code task B30a recommends if the stalls track the lobby tick; otherwise the next task that changes
-  the gateway's settings
-- [ ] A loopback WebSocket self-check in the gateway's probe (open `ws://127.0.0.1:$PORT/v1/live` with no ticket,
-  expect 4401 within 2 s), so `/livez` covers uvicorn's WS path and, partly, a starved loop; it can't see Render's
-  proxy. S–M (~1.5–2 h: the port, a direct `websockets` client dependency, tests). Not built blind: the 2 Dec
-  observations (101 then nothing, even for a malformed ticket) put the stall before `serve()` or on the network
-  path, and the runbook now captures the next spell before a restart — B30 follow-up (3 Dec 2026), B30a spec — decide
-  at B30a with its measurements, or at the next occurrence
+  concurrency-clock MINOR 3, report §6 — **B30a** (staging's half, 4 Dec 2026: not exercised, a handful of sockets is
+  no storm; no `live_stuck`, no restart while players were on, every stop the free plan's idle sleep; the load half
+  is §3's K row; remove at the next close)
+
+### B32
+
+- [ ] `closed` carrying the winner's bids and spend, so live viewers skip the result read: not taken at B31's scope
+  (B31 shares an ended drop's `/result`; the viewer's own outcome is already on the client) — drop-frontend's cost
+  proposal 4, B31 spec — B32 criterion 1 (`closed`'s optional `winnerBidsUsed`, `winnerSpentSantim`; request 026);
+  moved from No task yet at B30a's close
 
 ### B12a
 
@@ -2165,6 +2168,13 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   once per spell), and on the share of `maybe_sent` failures (notices FAILED `MAYBE_SENT`); delivery rates need
   B16f's delivery state — B16b plan §8, report §1 — B12a's alerts, before a hosted phone demo relies on real SMS
   (assumed; before the pilot at the latest)
+- [ ] The API's own timing, so a next staging measurement can split the API from the players' side (B30a couldn't:
+  the API runs no stall meter and logs no request time, `--no-access-log`): (1) the gateway's loop-stall meter
+  (`run_loop_watch`, `app/modules/live/health.py`, already in `live`'s interface) in the API's lifespan too; (2) a
+  slow-request line for a request over 1 s: the route template, the status and the ms, never an id, a query or an IP;
+  (3) optionally `STALL_MS` 1 s → 0.5 s in both processes, for sub-second spells. S; the middleware is on the HTTP
+  stack, so `make perf AB=main` — B30a report §2.2, §5 item 4 — with B12a's metrics, before the pilot; sooner only if
+  the owner wants 4 Dec's slow reads settled (then B28b's plan gate may take it: the same `api.py` middleware stack)
 
 ### B12b
 
@@ -2399,15 +2409,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   not breaking; today only the `detail` text of the 422 `guardrail.start_too_soon` and publish's 409 names it, and
   B25e plan D7 kept it out of `GET /config` (the mini-app never creates drops) — B25e contract-keeper NIT 11, report
   §6 — the backend side of V14's first admin-create task, if the console wants it (§2's V14 row)
-- [x] The contract's ingress paragraph (`contracts/openapi.yaml`, "The ingress in front of the API answers some
-  requests itself") labelled production-only — B28a contract-keeper MINOR 2, report §6 item 7 — **B25e** (0.13.40:
-  the whole paragraph production's, and the CORS and rate-limit sentences that point at it; remove at the next
-  close)
-- [x] The socket's order after `sub`, in words (`contracts/ws-events.schema.json`, the top description) —
-  drop-frontend's question (F71 L6 / F12i contract N3, 4 Dec 2026) — **B25e** (0.13.40: nothing newer than a sub's
-  answer comes before it on one socket; what arrives during the read is held and sent after it, without the bids and
-  `you` it covers; a lifecycle message or `registered` count it already reflects may still follow; remove at the
-  next close)
 - [ ] A shared helper module for the settings tests: `tests/unit/test_b25e_start_lead.py` imports `_deployed` from
   `tests/unit/test_client_config.py`, which imports its own helpers from `tests/unit/test_shared_basics.py` (test
   modules importing each other's helpers; the existing pattern, so B25e kept it) — B25e concurrency-clock NIT 6
@@ -2541,6 +2542,23 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   connects decide by `(session, user)` pair, and `auth_sessions.user_id` is insert-only (`auth/repo.py`). The
   hardening is a pair-returning `live_sessions` — B21g security-privacy N1, report §7 — the next task that changes
   `app/modules/auth/sessions.py` (no spec names it today)
+- [ ] Drain the gateway's idle pool at the first dead connection, so a pool of dead connections (up to 10 on staging)
+  no longer keeps the probe failing about a minute (now about 8 s each: 5 s ping, 2 s close, 1 s retry) and shutdown
+  no longer closes them one by one at 5 s each (a stuck gateway's restart may meet Render's 30 s SIGKILL); how is
+  that task's plan — B30 concurrency-clock MINOR 2 (partly fixed in `ecc97a1`) and MINOR 4's residual, report §6.
+  Not seen on staging (B30a report §4: no `live_probe_failed` in 2 h 12 min, about 1,580 probes; the 4 Dec shutdowns
+  took about 0.1 s) — its own task after the demo, before the pilot (B30a plan D2), or B12g's plan if it takes the
+  gateway's engine (`app/entrypoints/gateway.py`) with the API's; before the demo only if a `live_probe_failed` spell
+  shows during a drop
+- [ ] `LOBBY_TICK_MS` as a setting (`GATEWAY_LOBBY_TICK_MS`; a module constant now). Its trigger (the next task that
+  changes the gateway's settings) fired in B30, which didn't take it: not on the stuck path (B30 plan §2). B30a found
+  nothing for it to fix (no `live_loop_stalled` on 4 Dec, report §2.4) — B21a report §8 — the next task that changes
+  the gateway's settings
+- [ ] A loopback WebSocket self-check in the gateway's probe (open `ws://127.0.0.1:$PORT/v1/live` with no ticket,
+  expect 4401 within 2 s), so `/livez` covers uvicorn's WS path and, partly, a starved loop; it can't see Render's
+  proxy. S–M (~1.5–2 h: the port, a direct `websockets` client dependency, tests). Not built at B30a (report §5): no
+  "101 then nothing" and no stuck spell on 4 Dec, every socket open 0.35–0.6 s after its ticket — B30 follow-up (3 Dec
+  2026), B30a spec — the next occurrence (the runbook's "live room shows offline" row captures it before a restart)
 - [ ] Hunt B23d's slow-run hang (B23d report §2.1: over an hour at ~5 % CPU, the dump lost through a `grep`; the
   fix half, the stack dump by default, is B13g's, merged `54deaa8`): run its 10 slow files a few times (the flag is
   now the default), then read `build/gate-slow.log` and `.1` after a hang (the test is the last `--verbosity=1` line
@@ -2654,14 +2672,19 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   `/me/notifications`, `/drops/{id}/me`): worth it only if the version is known without the reads (`GET /me` runs
   five), e.g. a per-user version every writer bumps. Not taken at B31's scope (3 Dec 2026) — drop-frontend's cost
   proposal 2, B31 spec — when measurements show these reads matter after F57 and B31
-- [ ] `closed` carrying the winner's bids and spend, so live viewers skip the result read: not taken at B31's scope
-  (B31 shares an ended drop's `/result`; the viewer's own outcome is already on the client) — drop-frontend's cost
-  proposal 4, B31 spec — if the close's result reads still show in measurements
 - [ ] Render's edge caching for the API stays off. Turning it on (paid plans only, opt-in per service) is its own
   decision. First check how Render's edge treats `Vary: Authorization, Origin` and requests with a token (since
   0.13.35 an anonymous shared read carries `public, max-age=0, s-maxage=N`, and a token's answer `no-store`). If
   "all file types" were ever cached, a 200 with no `Cache-Control` would be kept 120 minutes by default — B31 plan
   D2, report §6 — the owner, before Render's edge caching is turned on
+- [ ] "Paid before a demo" vs the owner's "for now": render.yaml's comments (the API and the gateway "→ 0.5c-512mb
+  ($7/month) before a demo") and render-staging.md's "From free to paid" ("Before a demo": the API, the gateway, Key
+  Value) say to upgrade before a demo; the owner said no gateway upgrade for now (3 Dec 2026). B30a's evidence: the
+  free CPU didn't cause 4 Dec's slow pongs (no stall in 2 h 12 min, three drops), so paid buys no sleep (a free
+  service stops after 15 idle minutes and the next visitor waits up to about a minute: three stops on 4 Dec, between
+  sessions, 39 s from stop to serving; the API sleeps too) and untested headroom (K, §3), not faster pongs — B30a plan
+  §10 note 1, report §5 item 6 — the owner's call before the demo; then the next task that touches render.yaml aligns
+  both texts with it
 - [ ] Per-request cost in `app/entrypoints/api.py`: `_route_path` and `shared_read` run twice on each request (in
   `SharedReadCache` and in `_cache_headers`). Compute them once (e.g. in the ASGI scope), and replace the
   pre-existing `_HEALTH` regex with `endswith` — B31 concurrency-clock NIT 1 (left, partly fixed), report §6 — only
