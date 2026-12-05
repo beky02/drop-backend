@@ -95,7 +95,7 @@ These are in addition to the handoff's own V3-1…V3-6:
 | Telegram sign-in | "lets have the telegram sign in option" | A backend task (Q8), with a security review |
 | "Call me with the code" by voice | "lets remove" it | Removed from the sign-in sheet (Q7). The backend keeps answering 409 `CHANNEL_UNAVAILABLE` |
 | One account per phone number (V3-6) | "lets have One account per phone number" | Phone code and Telegram land on the account of that phone number. When phase 2's telebirr login is built, it links to the phone account by its number too. This answers O11 and replaces ADR-018 Decision 1's "decided after the demo". The telebirr task updates the TDD §2.1 and ADR-018 text, with a security review |
-| Live clocks for guests (Q1) | Asked for a plain explanation first | Open |
+| Live clocks for guests (Q1) | "no clock for the guests" (after the plain explanation) | No guest socket ticket. A guest's live card shows LIVE and the count, and the clock comes after sign-in. Guests' "starts in" countdowns take the offset from `X-Server-Time` |
 
 Still open on drop-frontend's side: the launch-mode threshold (V3-1), the default language, the hero's winner rules
 (V3-3), the analytics destination. V3-5 (one winner gets the whole kit) takes the suggested yes unless the owner says
