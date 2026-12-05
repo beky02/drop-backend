@@ -53,7 +53,8 @@ on B26c. M3: B23f (the photo). Before paid production: B20e (top-ups), P5, KYC.
   PRD; staging: the smoke checklist, the day-30 Postgres, 0017, 0020–0025; paid production: B20e, KYC; pilot: B18
   A/B, B21a knee; launch: B12.
 - **Waiting on others:** drop-frontend: their sync of 0.13.39–0.13.42 (0.13.41 has things to build: kits, the
-  receipt, launch mode, max spend), their 024 → `in-contract`, F75's merge. Your admin UI design → V14's plan.
+  receipt, launch mode, max spend; in one commit at the start of their F83, after F78 and your yes to the sync; their
+  next Vercel deploy after F83 waits on your staging redeploy with 0025), their 024 → `in-contract`, F75's merge. Your admin UI design → V14's plan.
   AfroMessage's sender name → production SMS. The media host → B23f.
 
 ## Parked
