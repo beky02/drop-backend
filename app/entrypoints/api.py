@@ -73,6 +73,7 @@ from app.modules.drops.router import router as drops_router
 from app.modules.limits.router import router as limits_router
 from app.modules.live.interface import DbClock, Feed, FeedDownError, RedisFeed, run_clock_sync
 from app.modules.live.router import router as live_router
+from app.modules.polls.interface import router as polls_router
 from app.modules.public_log.router import router as public_log_router
 from app.modules.registrations.router import router as registrations_router
 from app.modules.reports.router import router as reports_router
@@ -120,9 +121,9 @@ REFUSALS_SAID_EVERY_S: Final = 60.0  # B28b: `body_cap.refused`, at most once a 
 # answer names the origin it was for). B19a: only a shared read's 200 is cacheable (a 404 is heuristically
 # cacheable: a drop published later would stay "not found" in a cache). B31 (contract 0.13.35): the shared
 # reads are `app/shared/shared_reads.py` `SHARED_READS` (the drop lists, a drop, by-code, `/winners`, a
-# result), sent `public, max-age=0, s-maxage=N` with `Vary: Authorization, Origin` (with a token they carry
-# per-user fields, and get `no-store`); a route's own `Cache-Control` (a body showing a winner's mask, plan
-# D4) is kept.
+# result, B34a's current poll), sent `public, max-age=0, s-maxage=N` with `Vary: Authorization, Origin`
+# (with a token they carry per-user fields, and get `no-store`); a route's own `Cache-Control` (a body
+# showing a winner's mask, plan D4) is kept.
 CONFIG_PATH: Final = "/v1/config"
 _HEALTH = re.compile(r"/healthz$")
 _NO_STORE: Final = (b"cache-control", b"no-store")
@@ -575,6 +576,7 @@ MODULE_ROUTERS: tuple[APIRouter, ...] = (
     claims_router,  # B10
     client_config_router,  # B18
     public_log_router,  # B11
+    polls_router,  # B34a: `GET /polls/current`
     support_router,  # B11
     admin_router,
     admin_claims_router,  # B10

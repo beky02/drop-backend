@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.42
+  version: 0.13.43
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -185,16 +185,18 @@ info:
       merchant within the size limit is never limited), `POST /live/ticket` (per user),
       `POST /support/cases` (per user), the winner's `/awards/{dropId}/*` writes (the claim, the callback and the
       photo consent: one bucket per user) and, at the ingress (production), public log reads
-      (`GET /drops/{dropId}/bids`, `/public/*` and `GET /winners`, per client address) and the share page (`https://<shareHost>/d/<code>`, per
+      (`GET /drops/{dropId}/bids`, `/public/*`, `GET /winners` and `GET /polls/current` (0.13.43), per client
+      address) and the share page (`https://<shareHost>/d/<code>`, per
       client address). Values are server settings and may change without a contract bump.
     - `Cache-Control: no-store` on every response except these:
       - **The shared reads (B31, 0.13.35):** the 200s of `GET /drops` (each `status`, `kind` and `cursor` its own
         answer), `GET /drops/{dropId}`,
-        `GET /drops/by-code/{code}`, `GET /winners` (with or without `q` and `cursor`) and
-        `GET /drops/{dropId}/result` to a request **without an Authorization header** send
+        `GET /drops/by-code/{code}`, `GET /winners` (with or without `q` and `cursor`),
+        `GET /drops/{dropId}/result` and `GET /polls/current` (B34a, 0.13.43) to a request **without an
+        Authorization header** send
         `Cache-Control: public, max-age=0, s-maxage=N`: N is 5 for the drop lists, a drop and by-code, 10 for
-        `GET /winners` and 30 for a result (every result is a drop that is over; AWARDED still moves to FULFILLED or
-        FORFEITED). A change of N is a contract patch, never above 60. Such an answer is the same for everyone and
+        `GET /winners`, 30 for a result (every result is a drop that is over; AWARDED still moves to FULFILLED or
+        FORFEITED) and 30 for `GET /polls/current`. A change of N is a contract patch, never above 60. Such an answer is the same for everyone and
         may be up to N seconds old (counts, statuses, `joinOpen`, a LIVE drop's `deadlineAt`, which each bid moves
         later, a handle; a drop's status and start follow the next sentence): the server keeps it for up to N
         seconds itself (no shared cache stands in front of the API today: one added there would change the Server
@@ -204,12 +206,14 @@ info:
         a second of the change, no read is answered from a copy made before it. While the server can't hear these
         changes (its event channel down or behind) a copy may still be up to N seconds old, as before. Counts, a LIVE drop's `deadlineAt`, a `joinOpen` that
         turns with time (at `registrationOpensAt`, at `deadlineAt`), a prize's end (AWARDED → FULFILLED or
-        FORFEITED) and a winner's handle aren't such changes: they stay up to N seconds old. An answer from a cache (the server's own included) may carry `Age`, for caches: the app
+        FORFEITED) and a winner's handle aren't such changes: they stay up to N seconds old. The current poll's
+        totals, its opening, its end and an admin's close are up to N seconds old too: a shared copy may still show
+        a poll for up to 30 s after its `endsAt` or a close (the vote decides by the server's clock). An answer from a cache (the server's own included) may carry `Age`, for caches: the app
         needn't read it. Count down from the live socket in the live room, never from a shared `deadlineAt`. **An
         answer that shows a `winnerPhoneMask` or a `deliveryPhotoUrl` is never shared** (`no-store`), so an opt-out
         hides them at once; an opt-in may take up to N seconds to show in shared answers. A request **with** an Authorization header (any, also on `GET /winners`, which ignores it) gets
         `no-store`, never a shared answer: with a token the drop reads carry the per-user `isRegistered` and the
-        result `mine` and `refundedSantim`. Errors (a 404 included) are `no-store`. All five send
+        result `mine` and `refundedSantim`. Errors (a 404 included) are `no-store`. All six send
         `Vary: Authorization, Origin`, with or without a token: a CORS answer names the origin it was for. To share,
         send these reads without the token and take "joined" from `GET /me/drops`.
       - The 200s and 304s of `GET /config` (`public, max-age=60` with an ETag and `Vary: Origin`).
@@ -228,7 +232,7 @@ info:
       sessions = SUPPORT, OPS; user search and test credit = OPS, FINANCE (one admin, audited). Reports (B11): per
       drop and the monthly drop rows = ADMIN, OPS, FINANCE, COMPLIANCE; the monthly compliance CSV = ADMIN, FINANCE,
       COMPLIANCE. Support cases = SUPPORT, OPS. Products (B29): add = ADMIN, OPS; list = ADMIN, OPS, FINANCE,
-      COMPLIANCE. An admin path that arrives percent-encoded (`/v1/%61dmin/…`) answers 404. In staging and production
+      COMPLIANCE. Polls (B34a, 0.13.43): create, open, close and the list = ADMIN, OPS (one admin, audited). An admin path that arrives percent-encoded (`/v1/%61dmin/…`) answers 404. In staging and production
       the admin endpoints are served only at an admin address of their own (one per environment, from ops). It serves
       `/admin/*` and nothing else: any other path under `/v1` answers 404 `NOT_FOUND` there, so a console's other
       calls (e.g. `/drops/*`, `/live/ticket`, `/live`) use the public address. In production that address is the admin
@@ -255,6 +259,8 @@ tags:
   - name: wallet
   - name: awards
   - name: winners
+  - name: polls
+    description: '"You pick the next prize" (B34a, 0.13.43): the current poll, shared and token-less'
   - name: live
   - name: support
   - name: public
@@ -2192,6 +2198,39 @@ paths:
         "429": { $ref: "#/components/responses/RateLimited" }
         "503": { $ref: "#/components/responses/Busy" }
 
+  /polls/current:
+    get:
+      tags: [polls]
+      summary: The current poll, "You pick the next prize" (B34a)
+      description: >-
+        Public (an Authorization header is ignored, even one that doesn't verify; send this read without it). The
+        poll that is open now, or `poll: null` (always a 200): a poll is current while staff have opened it and the
+        server's clock is from its `opensAt` until before its `endsAt`, so it isn't shown before it opens and no
+        longer shown from its end (no job: the server's clock decides). At most one poll is open at a time. Its
+        options come in the poll's order with their votes and `percent`; the shares add to exactly 100 when there
+        are votes (the largest remainder: ties to the larger count, then the earlier option), all 0 with none. Only
+        totals: no answer says who voted for what. Without an Authorization header the answer is shared and may be
+        up to 30 s old (see the `Cache-Control` rule: the totals, a poll's opening, its end and an admin's close; a
+        copy may still show a poll for up to 30 s after its `endsAt` or a close: the vote decides by the server's
+        clock). With an Authorization header the answer is the same, never shared. A per-process cap of reads in
+        flight and a time limit on the read: over either, 503 at once, nothing changed. No socket event: read it
+        with the Home's lists.
+      security: []
+      responses:
+        "200":
+          description: The current poll, or null
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [poll]
+                additionalProperties: false
+                properties:
+                  poll:
+                    oneOf: [{ $ref: "#/components/schemas/Poll" }, { type: "null" }]
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "503": { $ref: "#/components/responses/Busy" }
+
   /share/{code}:
     parameters:
       - name: code
@@ -2890,6 +2929,159 @@ paths:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
 
+  /admin/polls:
+    post:
+      tags: [admin]
+      summary: Make a poll (B34a), a DRAFT until it is opened
+      description: >-
+        Roles ADMIN, OPS; one admin; audited (`poll.created`: the number of options, `opensAt` and `endsAt`; no
+        text, not even the title or a label). 2–6 options with distinct labels (ignoring case), in the order users
+        see them. The title and the labels follow a product name's rules (`POST /admin/products`: one line, no
+        blanks at either end, a letter or a digit, no phone numbers, long digit runs, emails, links, contact
+        handles or control characters) and are one language, like product names. `opensAt` comes before
+        `endsAt`, at most 90 days before it, and `endsAt` is after the server's clock (→ 422, `errors[].loc`
+        `[body, endsAt]`); times are kept to the millisecond. A poll is never changed: its title, options and
+        times stay as made (a mistake: make a new poll, and close the DRAFT). A retry with the same
+        Idempotency-Key returns the stored response.
+      security: [{ adminBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminPollCreate" }
+      responses:
+        "201":
+          description: Created (DRAFT). A retry with the same Idempotency-Key returns this stored response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminPoll" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
+        "403":
+          description: FORBIDDEN (the admin role may not make polls)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: >-
+            VALIDATION (a body that isn't exact or breaks `AdminPollCreate`, a text with personal data, repeated
+            labels, the times, or the Idempotency-Key rules; `errors[].loc` names the field)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
+    get:
+      tags: [admin]
+      summary: The polls and their results (B34a)
+      description: >-
+        Roles ADMIN, OPS. The 20 newest polls, newest first, each with its totals per option (`votes`, `percent`)
+        and its status by the server's clock (an open poll past its `endsAt` reads CLOSED). Totals only: never who
+        voted for what.
+      security: [{ adminBearer: [] }]
+      responses:
+        "200":
+          description: Polls
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 20
+                items: { $ref: "#/components/schemas/AdminPoll" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
+        "403":
+          description: FORBIDDEN (the admin role may not read polls)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+
+  /admin/polls/{pollId}/open:
+    post:
+      tags: [admin]
+      summary: Open a DRAFT poll (B34a)
+      description: >-
+        Roles ADMIN, OPS; one admin; audited (`poll.opened`). No body. A DRAFT whose `endsAt` is still ahead by the
+        server's clock becomes OPEN (`openedAt` is the server's clock). It is shown and votable from its `opensAt`
+        (open it ahead of time if you like) until its `endsAt`. Refused (409 `INVALID_STATE`, nothing changed) if
+        it isn't a DRAFT, if its `endsAt` has passed, or while another poll is open: at most one at a time. An open
+        poll past its `endsAt` doesn't count: this request closes it first (audited `poll.closed`, `ended` true).
+        A retry with the same Idempotency-Key returns the stored response.
+      security: [{ adminBearer: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/PollId" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200":
+          description: Opened. A retry with the same Idempotency-Key returns this stored response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminPoll" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
+        "403":
+          description: FORBIDDEN (the admin role may not open polls)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (no such poll)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: INVALID_STATE (not a DRAFT, past its `endsAt`, or another poll is open)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (the Idempotency-Key rules, or a `pollId` that isn't a UUID)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
+
+  /admin/polls/{pollId}/close:
+    post:
+      tags: [admin]
+      summary: Close a poll (B34a)
+      description: >-
+        Roles ADMIN, OPS; one admin; audited (`poll.closed`: when, the total votes, the status it had). No body.
+        An open poll closes now (early), or at its `endsAt` if that has passed (`closedAt` is the earlier of the
+        server's clock and `endsAt`); a DRAFT is set aside (never shown). Votes are kept: the results stay readable
+        in `GET /admin/polls`. A CLOSED poll → 409 `INVALID_STATE`. A shared copy of `GET /polls/current` may show
+        the poll for up to 30 s more (the vote decides by the server's clock). A retry with the same
+        Idempotency-Key returns the stored response.
+      security: [{ adminBearer: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/PollId" }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      responses:
+        "200":
+          description: Closed. A retry with the same Idempotency-Key returns this stored response.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminPoll" }
+        "401": { $ref: "#/components/responses/AdminUnauthenticated" }
+        "403":
+          description: FORBIDDEN (the admin role may not close polls)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404":
+          description: NOT_FOUND (no such poll)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "409":
+          description: INVALID_STATE (already CLOSED)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "422":
+          description: VALIDATION (the Idempotency-Key rules, or a `pollId` that isn't a UUID)
+          content:
+            application/problem+json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "503": { $ref: "#/components/responses/KeyBusy" }
+
   /admin/claims:
     get:
       tags: [admin]
@@ -3431,6 +3623,11 @@ components:
       schema: { type: string, format: uuid }
     DropId:
       name: dropId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    PollId:
+      name: pollId
       in: path
       required: true
       schema: { type: string, format: uuid }
@@ -5175,3 +5372,98 @@ components:
             DELIVERED once the prize was handed over to the winner (the drop is FULFILLED), else null: not delivered
             yet, and always for a forfeited win (request 022, the owner's call: no "booked" state is published, and
             never an address, a date or a phone)
+
+    Poll:
+      type: object
+      description: >-
+        The current poll as everyone sees it (B34a, 0.13.43; `GET /polls/current`). Totals only: never who voted for
+        what. `title` and the labels are one language (English by default), like product names.
+      required: [id, title, endsAt, totalVotes, options]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string, minLength: 1, maxLength: 120 }
+        endsAt:
+          type: string
+          format: date-time
+          description: Voting ends at this time by the server's clock (show the day it ends)
+        totalVotes: { type: integer, minimum: 0 }
+        options:
+          type: array
+          minItems: 2
+          maxItems: 6
+          items: { $ref: "#/components/schemas/PollOption" }
+          description: In the poll's order (show them in this order)
+    PollOption:
+      type: object
+      required: [id, label, votes, percent]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        label: { type: string, minLength: 1, maxLength: 120 }
+        votes: { type: integer, minimum: 0 }
+        percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: >-
+            This option's share of `totalVotes` in whole percent: the options add to exactly 100 when there are
+            votes (the largest remainder; ties to the larger count, then the earlier option), all 0 with none
+    AdminPollCreate:
+      type: object
+      description: >-
+        A poll (B34a). The text rules are `POST /admin/polls`' (a product name's): they are in its description, not
+        this schema.
+      required: [title, opensAt, endsAt, options]
+      additionalProperties: false
+      properties:
+        title: { type: string, minLength: 1, maxLength: 120, example: "December's prize" }
+        opensAt:
+          type: string
+          format: date-time
+          description: Shown and votable from this time, once opened (it may be in the past)
+        endsAt:
+          type: string
+          format: date-time
+          description: Voting ends at this time; after the server's clock, after `opensAt` and at most 90 days after it
+        options:
+          type: array
+          minItems: 2
+          maxItems: 6
+          items:
+            type: object
+            required: [label]
+            additionalProperties: false
+            properties:
+              label: { type: string, minLength: 1, maxLength: 120, example: "Galaxy A17 128 GB" }
+          description: In the order users see them; distinct labels (ignoring case)
+    AdminPoll:
+      type: object
+      description: >-
+        A poll as admins see it (B34a): the public `Poll`'s members, its status by the server's clock and its times.
+        Totals only.
+      required: [id, title, status, opensAt, endsAt, openedAt, closedAt, createdAt, totalVotes, options]
+      additionalProperties: false
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        status:
+          type: string
+          enum: [DRAFT, OPEN, CLOSED]
+          description: >-
+            DRAFT until opened; OPEN once opened (shown from `opensAt`); CLOSED once closed, or from `endsAt` on
+            by the server's clock
+        opensAt: { type: string, format: date-time }
+        endsAt: { type: string, format: date-time }
+        openedAt: { type: [string, "null"], format: date-time, description: When it was opened (null for a DRAFT, and for a DRAFT that was closed) }
+        closedAt:
+          type: [string, "null"]
+          format: date-time
+          description: When it closed (the earlier of the close and `endsAt`); `endsAt` for an open poll past its end; null before
+        createdAt: { type: string, format: date-time }
+        totalVotes: { type: integer, minimum: 0 }
+        options:
+          type: array
+          minItems: 2
+          maxItems: 6
+          items: { $ref: "#/components/schemas/PollOption" }

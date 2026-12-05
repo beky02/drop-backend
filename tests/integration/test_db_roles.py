@@ -17,9 +17,10 @@ APPEND_ONLY = (
     "admin_idempotency_keys", "wallet_returns", "finance_cases", "settlement_items",
     "idempotency_claims",
     "daily_roots", "daily_root_drops",  # B11 (0012): a published root never changes
+    "poll_options", "poll_votes",  # B34a (0026): an option never changes, a vote is never changed
 )  # fmt: skip
 KEYED = ("idempotency_keys", "admin_idempotency_keys", "idempotency_claims")  # no `id` column
-KEY_COLUMN = {"daily_roots": "day", "daily_root_drops": "drop_id"}  # B11: no `id` column either
+KEY_COLUMN = {"daily_roots": "day", "daily_root_drops": "drop_id", "poll_votes": "poll_id"}  # no `id` either
 ALL_TABLES = (
     "users", "user_limits", "spend_counters", "products", "drops", "wallets", "ledger_entries",
     "registrations", "free_tokens", "bids", "bid_attempts", "idempotency_keys", "topup_orders",
@@ -31,6 +32,7 @@ ALL_TABLES = (
     "daily_roots", "daily_root_drops", "support_cases",  # B11 (0012)
     "otp_numbers", "otp_sends", "signup_tokens",  # B16 (0014)
     "inbox_notifications", "inbox_outbid_progress",  # B22a (0019)
+    "polls", "poll_options", "poll_votes",  # B34a (0026)
 )  # fmt: skip
 BY_COLUMN = (  # B09 (0006, 0007): drop_readonly reads these without bodies, references or stored responses
     "payment_events", "topup_orders", "return_refunds", "settlement_items", "idempotency_keys",
@@ -39,6 +41,7 @@ BY_COLUMN = (  # B09 (0006, 0007): drop_readonly reads these without bodies, ref
     "prize_claims", "claim_contact_attempts", "admin_idempotency_keys",
     "support_cases",  # B11 (0012): a case without its message
     "awards",  # B23c (0022): without the publishable photo URL and the unused delivery / proof (plan D6)
+    "poll_votes",  # B34a (0026): counts, never who voted for what (no `user_id`)
 )  # fmt: skip
 # B23c (0022, plan D6): the `awards` columns drop_readonly reads (never `public_photo_url`, `delivery` or
 # `proof`); B25 fixed this test, which still expected 0011's table grant
@@ -189,6 +192,7 @@ async def test_every_table_has_explicit_grants(migrator_engine: AsyncEngine) -> 
     for t in ("otp_numbers", "signup_tokens"):  # B16 (0014): codes and tokens change, the sweep deletes
         assert app[t] == "DELETE,INSERT,SELECT,UPDATE", t
     assert app["otp_sends"] == "DELETE,INSERT,SELECT"  # B16: kept 24 h for the caps, never changed
+    assert app["polls"] == "INSERT,SELECT"  # B34a (0026): UPDATE (status) by column only, forward only
     for t in ("inbox_notifications", "inbox_outbid_progress"):  # B22a (0019): marks, OUTBID moves, the purge
         assert app[t] == "DELETE,INSERT,SELECT,UPDATE", t
     assert set(app) == set(ALL_TABLES)

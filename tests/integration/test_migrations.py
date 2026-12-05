@@ -380,6 +380,20 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         "read_at",
     },
     "inbox_outbid_progress": {"drop_id", "seq", "updated_at"},
+    # B34a (migration 0026): polls
+    "polls": {
+        "id",
+        "title",
+        "status",
+        "opens_at",
+        "ends_at",
+        "opened_at",
+        "closed_at",
+        "created_by",
+        "created_at",
+    },
+    "poll_options": {"id", "poll_id", "label", "position"},
+    "poll_votes": {"poll_id", "option_id", "user_id", "created_at"},
     "signup_tokens": {
         "id",
         "token_hash",

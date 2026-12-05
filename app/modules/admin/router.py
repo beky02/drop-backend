@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.clock import from_ms, to_ms
 from app.core.hashchain import iso_ms
+from app.modules.admin.polls_router import router as polls_router
 from app.modules.admin.products_router import router as products_router
 from app.modules.admin.schemas import (
     AdminActionIn,
@@ -426,3 +427,4 @@ async def _approve(
 # B29: the catalogue's routes (`products_router.py`) under this router's `/admin` prefix, so `api.py` (a perf
 # path) needs no change. Their paths don't overlap the drop routes above.
 router.include_router(products_router)
+router.include_router(polls_router)  # B34a

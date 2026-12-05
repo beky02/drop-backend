@@ -1,8 +1,9 @@
 """The shared public reads (B31, contract 0.13.35): one table, the header, and this process's cache of them.
 
-The anonymous 200s of the drop lists, a drop (by id or by code), the winners list and an ended drop's result
-are the same for everyone. `app/entrypoints/api.py` `_cache_headers` sends them `Cache-Control: public,
-max-age=0, s-maxage=N` with `Vary: Authorization, Origin`, N per route from `SHARED_READS`. No shared cache
+The anonymous 200s of the drop lists, a drop (by id or by code), the winners list, an ended drop's result and
+(B34a) the current poll are the same for everyone. `app/entrypoints/api.py` `_cache_headers` sends them
+`Cache-Control: public, max-age=0, s-maxage=N` with `Vary: Authorization, Origin`, N per route from
+`SHARED_READS`. No shared cache
 stands in front of the API (plan D2), so `SharedReadCache` keeps each such body here for its N seconds: a
 burst of the same read (the close's result reads, a tab's list) costs one database read per key per N seconds.
 
@@ -92,11 +93,12 @@ SHARED_READS: Final = (
     SharedRead("`GET /drops/{dropId}/result`", re.compile(r"/v1/drops/[^/]+/result"), 30),
     SharedRead("`GET /drops/{dropId}`", re.compile(r"/v1/drops/[^/]+"), 5, drop_state=True),
     SharedRead("`GET /winners`", re.compile(r"/v1/winners"), 10, frozenset({"cursor", "q"})),
+    SharedRead("`GET /polls/current`", re.compile(r"/v1/polls/current"), 30),  # B34a (plan D2)
 )
 # One alternation in the table's order: the first alternative that matches the whole path is the read
 _TABLE: Final = re.compile("|".join(f"(?P<r{i}>{r.pattern.pattern})" for i, r in enumerate(SHARED_READS)))
 SHARED_VARY: Final[Header] = (b"vary", b"Authorization, Origin")
-_PREFIXES: Final = ("/v1/drops", "/v1/winners")
+_PREFIXES: Final = ("/v1/drops", "/v1/winners", "/v1/polls")
 _CACHE_CONTROL: Final = b"cache-control"
 # Approximate: about what Python spends per entry (key tuple, bytes, header tuples, the entry, the dict node)
 _OVERHEAD: Final = 768
