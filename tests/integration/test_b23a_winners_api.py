@@ -42,6 +42,9 @@ FIELDS = {
     "closedAt",
     "deliveryPhotoUrl",
     "deliveryStatus",  # B23c (0.13.30): request 022, the owner's B
+    "kind",  # B33 (0.13.41): a kit's win says so
+    "registeredCount",  # B33: the drop's players
+    "entryFeeSantim",  # B33: the winner's paid entry
 }
 # The winner's spend in the ledger: the entry fee's debit and each of their bids' debits (as B19b's test)
 _SPENT_IN_LEDGER = (
@@ -238,6 +241,16 @@ async def test_item_fields_match_result_product_and_ledger(rig: ApiRig, clean_db
     )
     assert item["referencePriceSantim"] == product["referencePriceSantim"]
     assert item["category"] == product["category"] == "TV"
+    # B33: the receipt's player count and entry fee are the drop's; the kind is its product's
+    assert (
+        (item["registeredCount"], item["entryFeeSantim"], item["kind"])
+        == (
+            detail["registeredCount"],
+            detail["entryFeeSantim"],
+            product["kind"],
+        )
+        == (3, 1000, "PRODUCT")
+    )
 
     assert item["winnerBidsUsed"] == 3
     ladder = await _scalar(rig, "SELECT fee_ladder_santim FROM drops WHERE id = :d", d=ran.drop_id)
