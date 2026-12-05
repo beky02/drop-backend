@@ -190,8 +190,9 @@ MINOR.**
   clock before its lock, `drop_readonly` reading three `poll_votes` columns): downgrade and upgrade 0026 there
   (clear `polls` first as the superuser: the downgrade refuses while a poll exists). Staging and main never had it.
 - **Staging deploy:** migrate 0026 first, between drops, then the code (on 0025 `GET /polls/current` and the admin routes would
-  fail with 42P01). 0026 creates tables only; its `REFERENCES users` takes a brief lock on `users` (2 s
-  `lock_timeout`), so between drops is kindest but not required. Re-import the Postman collection.
+  fail with 42P01). 0026 creates tables only, but its `REFERENCES users` takes a brief lock on `users` (2 s
+  `lock_timeout`) that the join's first-time entry-fee tick would queue behind: apply it between drops (0026's
+  docstring, concurrency review NIT 4). Re-import the Postman collection.
 
 ## 7. Board changes for the merge (for /pm's board commit)
 (pending: the project lead's close)
