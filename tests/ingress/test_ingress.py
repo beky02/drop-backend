@@ -231,8 +231,14 @@ def test_webhook_path_is_closed_and_capped(edge: Edge) -> None:
 
 
 def test_admin_body_limit(edge: Edge) -> None:
-    big = edge.request("POST", "/v1/admin/drops", admin=True, headers=JSON, body=b"x" * 66_000)
+    """128 KiB at the admin edge and in the admin API alike (B28b, the owner's word of 5 Dec 2026: a product
+    at every maximum, in raw UTF-8, passes 64 KiB)."""
+    big = edge.request("POST", "/v1/admin/drops", admin=True, headers=JSON, body=b"x" * 132_000)
     assert_problem(big, 413, "VALIDATION")
+    fits = edge.request(
+        "POST", "/v1/admin/drops", admin=True, headers=JSON, body=b"{" + b" " * 100_000 + b"}"
+    )
+    assert fits.from_api and fits.status == 401  # past nginx and the API's own cap: the token check answered
 
 
 # ------------------------------------------------------------------ what reaches the processes

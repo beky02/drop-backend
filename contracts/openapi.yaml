@@ -127,8 +127,8 @@ info:
     - In production, the ingress in front of the API answers some requests itself, with a problem+json body and
       `Cache-Control: no-store` like the API's (but no `X-Request-ID`): 400 `VALIDATION` for a path holding an encoded
       `/`, `.`, `\` or NUL (`%2F`, `%2E`, `%5C`, `%00`, any case), `//`, a `.` or `..` segment, or a `#`; 404
-      `NOT_FOUND` for a path it doesn't serve; 413 `VALIDATION` for a body over 16 KiB (8 KiB on the webhook, 64 KiB on
-      the admin ingress); 403 `FORBIDDEN` for a webhook from an address that isn't telebirr's, or for any request to
+      `NOT_FOUND` for a path it doesn't serve; 413 `VALIDATION` for a body over 16 KiB (8 KiB on the webhook, 128 KiB
+      on the admin ingress); 403 `FORBIDDEN` for a webhook from an address that isn't telebirr's, or for any request to
       the admin ingress from outside its allowlist; 429 `RATE_LIMITED` with `Retry-After` (see Rate limits), also for
       a `/live` handshake over the sockets one client address may hold at once (reconnect as after any close).
       Nothing reached the API, so nothing was changed. Its 502 and 504, and its 400 or 414 for a request line or
@@ -137,7 +137,7 @@ info:
       answers comes from one there (the API's own answers still apply); a 502 or 504 from the host in front of
       staging is a lost answer too.
     - Body size (0.13.42): The API caps request bodies itself as well, at the same numbers, wherever it runs: a
-      body over 16 KiB (16,384 bytes), or over 64 KiB (65,536) on the admin endpoints, is answered 413 `VALIDATION`
+      body over 16 KiB (16,384 bytes), or over 128 KiB (131,072) on the admin endpoints, is answered 413 `VALIDATION`
       before the token, the Idempotency-Key or the body is checked, so nothing was changed. This holds on any path
       the API's own 404 rules let through, served or not: such a body to a path the API doesn't serve gets this 413,
       not the 404 (a CORS preflight is answered as a preflight). The API closes its connection after the answer

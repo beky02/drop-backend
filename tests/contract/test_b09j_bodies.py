@@ -155,7 +155,7 @@ async def _walk(api: ApiRig, body: bytes, content_type: str | None) -> dict[str,
 @pytest.mark.parametrize("name", UNREADABLE)
 async def test_unreadable_body(api: ApiRig, name: str) -> None:
     """Criterion 1: the same 422 on every JSON operation, before the session is checked. B28b: a body over the
-    path's cap (16 KiB, 64 KiB on the admin paths) gets the cap's 413 instead, before it is read: "too deep"
+    path's cap (16 KiB, 128 KiB on the admin paths) gets the cap's 413 instead, before it is read: "too deep"
     (60,000 bytes) on the public paths."""
     body, pos = UNREADABLE[name]
     answers = await _walk(api, body, "application/json")

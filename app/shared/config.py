@@ -35,9 +35,11 @@ Env = Literal["dev", "test", "staging", "production"]
 # The deployments known not to be production (0001's `TEST_CREDIT` guard lists the same three). Anything else
 # is production: demo money and the paid-play guard fail closed (ADR-018 Decision 7, ADR-021 §4).
 NOT_PRODUCTION: Final = ("dev", "test", "staging")
-# B28b: the contract's body caps (16 KiB public, 64 KiB admin), the same as the ingress's.
+# B28b: the contract's body caps, the same as the ingress's. 16 KiB public (the largest body is a support case of
+# 2,000 characters); 128 KiB admin (the owner, 5 Dec 2026: 64 KiB refused valid `AdminProductCreate` bodies in
+# Amharic; 128 KiB holds every field at its maximum in raw UTF-8, B33's kit items included).
 PUBLIC_MAX_BODY_BYTES: Final = 16 * 1024
-ADMIN_MAX_BODY_BYTES: Final = 64 * 1024
+ADMIN_MAX_BODY_BYTES: Final = 128 * 1024
 
 
 def paid_play_allowed(drop_env: str, *, safer_play_enabled: bool) -> bool:

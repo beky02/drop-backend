@@ -1,5 +1,5 @@
 """B28b (contract 0.13.42): the API's own request-body cap, for where no ingress stands (Render staging). A
-body over 16 KiB, or over 64 KiB on the admin paths, answers 413 `VALIDATION` before routing, so before any
+body over 16 KiB, or over 128 KiB on the admin paths, answers 413 `VALIDATION` before routing, so before any
 dependency. It is refused by its `Content-Length`, or by the bytes of a body sent without one. The webhook
 keeps its own 8 KiB rule.
 
@@ -35,6 +35,7 @@ from app.entrypoints.api import (
     SurfaceGuard,
     create_app,
 )
+from app.modules.admin.schemas import MAX_SPECS, AdminProductCreateIn
 from app.modules.auth.interface import load_jwt_keys
 from app.modules.auth.tokens import issue_access_token
 from app.modules.live.interface import DbClock
@@ -424,7 +425,7 @@ def test_public_at_the_cap_reaches_the_route(public: TestClient, how: str) -> No
 def test_admin_over_the_cap_is_413(
     admin: TestClient, telebirr_keys: KeySet, how: str, token: str | None
 ) -> None:
-    """Criterion 1 on the admin surface (64 KiB), with no token and with a valid admin token."""
+    """Criterion 1 on the admin surface (128 KiB), with no token and with a valid admin token."""
     over = admin.post("/v1/admin/drops", headers=_headers(telebirr_keys, token), **_body(ADMIN + 1, how))
     assert over.status_code == 413
     assert over.json()["detail"] == f"the request body is over {ADMIN} bytes"
@@ -432,7 +433,7 @@ def test_admin_over_the_cap_is_413(
 
 @pytest.mark.parametrize("how", ["length", "chunked"])
 def test_admin_at_the_cap_reaches_the_route(admin: TestClient, telebirr_keys: KeySet, how: str) -> None:
-    """Exactly 64 KiB with a valid token is the route's to answer: `{}` isn't a drop, 422."""
+    """Exactly 128 KiB with a valid token is the route's to answer: `{}` isn't a drop, 422."""
     resp = admin.post("/v1/admin/drops", headers=_headers(telebirr_keys, "admin"), **_body(ADMIN, how))
     assert resp.status_code == 422 and resp.json()["code"] == "VALIDATION"
     assert admin.post("/v1/admin/drops", headers=JSON, **_body(PUBLIC + 1, how)).status_code == 401
@@ -518,10 +519,42 @@ def test_the_cap_sits_inside_the_guards(telebirr_keys: KeySet) -> None:
         assert client.post("/v1/admin/drops", headers=JSON, **_body(4097, "length")).status_code == 413
 
 
+@pytest.mark.parametrize("char", ["a", "\u1200", "\U0001f600"], ids=["ASCII", "Amharic", "4-byte"])
+def test_a_product_at_every_maximum_fits_the_admin_cap(char: str) -> None:
+    """The owner (5 Dec 2026): 128 KiB on the admin surface, because 64 KiB refused valid products. An
+    `AdminProductCreate` with every field at its maximum, sent as UTF-8 JSON (pretty-printed, as Postman may),
+    fits with room for B33's kit items: 12 names of 120 characters, about 6 KB in 4-byte characters."""
+
+    def url(n: int) -> str:
+        return "https://img.example.com/" + "a" * (n - len("https://img.example.com/"))
+
+    body = {
+        "name": char * 120,
+        "specs": {f"{i:02d}" + char * 58: char * 300 for i in range(MAX_SPECS)},
+        "condition": "REFURBISHED",
+        "category": "APPLIANCE",
+        "costSantim": 1_000_000_000,
+        "referencePriceSantim": 1_000_000_000,
+        "referenceSource": char * 500,
+        "retailerReference": char * 500,
+        "images": [url(2048)] * 10,
+        "imageSmall": url(2048),
+        "imageMedium": url(2048),
+        "warranty": char * 500,
+        "deliveryTerms": char * 2000,
+        "stock": 1_000_000,
+    }
+    AdminProductCreateIn.model_validate(body)  # every field at its maximum, and valid
+    size = len(json.dumps(body, ensure_ascii=False, indent=2).encode())
+    kit_items = 12 * (len(json.dumps({"qty": 99, "name": char * 120}, ensure_ascii=False).encode()) + 8)
+    assert size + kit_items <= ADMIN
+    assert (size > 64 * KIB) == (char != "a")  # what 64 KiB refused: any text past ASCII at every maximum
+
+
 # ------------------------------------------------------------------ the settings
 def test_the_caps_default_to_the_contracts_numbers() -> None:
     settings = Settings(_env_file=None, drop_env="test")
-    assert (settings.public_max_body_bytes, settings.admin_max_body_bytes) == (16_384, 65_536)
+    assert (settings.public_max_body_bytes, settings.admin_max_body_bytes) == (16_384, 131_072)
 
 
 @pytest.mark.parametrize("env", ["staging", "production"])

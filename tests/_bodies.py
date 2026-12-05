@@ -28,7 +28,7 @@ UNREADABLE: Final[dict[str, tuple[bytes, int]]] = {
     "UTF-32 LE without BOM": ('{"a": 1}'.encode("utf-32-le"), 1),
     "UTF-32 BE without BOM": ('{"a": 1}'.encode("utf-32-be"), 0),
     "UTF-8 with BOM": (b'\xef\xbb\xbf{"a": 1}', 0),
-    # B28b: 60,000 bytes, within the admin cap (64 KiB) and three times deeper than the reader takes (it
+    # B28b: 60,000 bytes, within the admin cap (128 KiB) and three times deeper than the reader takes (it
     # refuses at about 10,000 levels on Python 3.12); over the public cap (16 KiB holds 8,191 levels)
     "too deep": (b"[" * 30_000 + b"]" * 30_000, 0),
     "integer of 5000 digits": (b'{"a": ' + b"9" * 5000 + b"}", 0),

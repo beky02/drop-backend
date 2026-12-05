@@ -28,16 +28,16 @@ def _entry(version: str) -> str:
 def test_the_ingress_paragraph_names_the_apis_own_cap(contract_full: dict[str, Any]) -> None:
     info = _flat(contract_full["info"]["description"])
     public, admin = PUBLIC_MAX_BODY_BYTES, ADMIN_MAX_BODY_BYTES
-    assert (public, admin) == (16 * 1024, 64 * 1024)
+    assert (public, admin) == (16 * 1024, 128 * 1024)
     said = (
         "- Body size (0.13.42): The API caps request bodies itself as well, at the same numbers, wherever it "
-        f"runs: a body over 16 KiB ({public:,} bytes), or over 64 KiB ({admin:,}) on the admin endpoints, is "
+        f"runs: a body over 16 KiB ({public:,} bytes), or over 128 KiB ({admin:,}) on the admin endpoints, is "
         "answered 413 `VALIDATION` before the token, the Idempotency-Key or the body is checked, so nothing "
         "was changed. This holds on any path the API's own 404 rules let through, served or not"
     )
     assert said in info
     assert (
-        "413 `VALIDATION` for a body over 16 KiB (8 KiB on the webhook, 64 KiB on the admin ingress)" in info
+        "413 `VALIDATION` for a body over 16 KiB (8 KiB on the webhook, 128 KiB on the admin ingress)" in info
     )
     assert "unlike the ingress's it carries a `detail`, `X-Request-ID`, `X-Server-Time`" in info
     assert "The API closes its connection after the answer (`Connection: close`; a proxy in front" in info
