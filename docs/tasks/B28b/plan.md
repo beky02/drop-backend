@@ -88,7 +88,9 @@ Idempotency-Key):
 - `tests/unit/test_b28b_body_cap.py` (new), `tests/integration/test_b28b_body_cap_socket.py` (new, slow: a
   real uvicorn, no database), `tests/contract/test_b28b_contract.py` (new), `tests/meta/timed_in_verify.py`
   (the socket test's guard and bounds).
-- No migration, no golden, no flag, no money path, no lock, no clock read in app code. No dependency.
+- No migration, no golden, no flag, no money path, no lock, no dependency. One clock read in app code:
+  `time.monotonic` for the refusal log's once-a-minute throttle (D5). It is never a deadline and not auction
+  logic (rule 2).
 
 ## Backlog rows
 Taken: none. B28a §6 item 4 is this task. Left: `REFRESH_RETRY_WINDOW_S`, because the env table isn't touched. Also

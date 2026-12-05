@@ -395,6 +395,7 @@ class BodyCap:
         """The 413, counted (security review m3: deployed processes run without uvicorn's access log). The
         count is said at most once a minute per process, with the cap only: no address, path or query (rule
         11)."""
+        # the tail of a burst is said with the next refusal, however late (security re-review)
         self.unsaid += 1
         at = self.now()
         if self.said_at is None or at - self.said_at >= REFUSALS_SAID_EVERY_S:

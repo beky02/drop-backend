@@ -45,10 +45,11 @@ def test_the_ingress_paragraph_names_the_apis_own_cap(contract_full: dict[str, A
         "The payment webhook keeps its own rule (see its operation: over its size limit, 8 KiB by default"
         in info
     )
-    assert "(a body over the size cap gets 413 first: see Body size)" in info  # Conventions' bodies rule
     assert (
-        "and after any other answer it gives without reading a body that was sent (those 404s, a preflight)"
-        in info
+        "digits. A body over the size cap gets 413 first: see Body size. An empty body" in info
+    )  # Conventions
+    assert (
+        "and after its guards' 404s (the rules above) and a preflight, which it gives without reading" in info
     )
     assert "A client still sending a large body may see the connection reset instead of the 413" in info
 
@@ -58,6 +59,7 @@ def test_the_webhook_keeps_its_400(contract_full: dict[str, Any]) -> None:
     assert "within the size limit (8 KiB by default; a larger body is never verified)" in webhook
     assert "it is answered 400" in webhook
     assert "The API's own 16 KiB body cap doesn't apply to this operation." in webhook
+    assert "differs only in case after `/v1/webhooks/` gets the API's 413 first (see Body size)" in webhook
 
 
 def test_the_changelog_says_what_changed() -> None:

@@ -13,7 +13,7 @@ cap is its second line).
   the cap. A body of exactly the cap is accepted. This holds on any path the API's own 404 rules let through, so such
   a body to a path the API doesn't serve gets the 413, not the 404 (a CORS preflight is answered as a preflight).
   The API closes its connection after the answer (`Connection: close`; a proxy in front may keep the client's
-  open), and after any other answer it gives without reading a body that was sent (its own 404s, a preflight). A
+  open), and after its guards' 404s and a preflight, which it gives without reading a body that was sent. A
   client still sending a large body may see the connection reset instead of the 413: a lost answer. In production
   the ingress answers first; on
   staging the API's is the only problem+json 413. The API's answer has the ingress's `type`, `title`, `status` and
@@ -22,7 +22,9 @@ cap is its second line).
   body that can't be read.
 - **The webhook** keeps its own rule (its operation): over its size limit (8 KiB by default) a body is unverified,
   so 400, or 429 over its rate limit, never this 413. Its sentence on the ingress's 413 and 403 now says
-  "in production", as 0.13.40 did for the others, and adds that the API's 16 KiB cap doesn't apply there.
+  "in production", as 0.13.40 did for the others, and adds that the API's 16 KiB cap doesn't apply there. Its
+  spelling rule adds that a body over 16 KiB gets the 413 first on a path that differs only in case after
+  `/v1/webhooks/`, and with another method on its path.
 - **Frontend:** nothing to build. No mini-app or console body comes near the caps (the largest public body is a
   support case of 2,000 characters). A 413 `VALIDATION` is final: don't retry it. No request is answered.
   **Sync 0.13.42:** generated types unchanged (descriptions only); marks unchanged by this patch.

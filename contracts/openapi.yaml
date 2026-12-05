@@ -38,10 +38,11 @@ info:
       payment webhook (see that operation), a body sent as `application/json` or `application/*+json` is read as
       JSON and must be UTF-8 without a byte-order mark (RFC 8259). A `charset` parameter is ignored: the body is
       read as UTF-8. One that isn't empty and can't be read as such JSON is answered 422 `VALIDATION` before the
-      session is checked (a body over the size cap gets 413 first: see Body size), with an error of type `json_invalid` whose `loc` starts with `body`: a syntax error, JSON
+      session is checked, with an error of type `json_invalid` whose `loc` starts with `body`: a syntax error, JSON
       in UTF-16 or UTF-32 (with a byte-order mark or without), bytes that aren't UTF-8, a byte-order mark, `NaN` or
       `Infinity`, a name twice in one object, nesting deeper than the parser allows, an integer of more than 4300
-      digits. An empty body, or one with another content type or none, is refused with 422 after the session is
+      digits. A body over the size cap gets 413 first: see Body size. An empty body, or one with another content
+      type or none, is refused with 422 after the session is
       checked, except where the operation takes none, and on the join, which takes an empty body as no body
       (its body is optional, B20b).
     - Idempotency-Key: a retry with the same key and the same request returns the stored response (same
@@ -140,8 +141,9 @@ info:
       before the token, the Idempotency-Key or the body is checked, so nothing was changed. This holds on any path
       the API's own 404 rules let through, served or not: such a body to a path the API doesn't serve gets this 413,
       not the 404 (a CORS preflight is answered as a preflight). The API closes its connection after the answer
-      (`Connection: close`; a proxy in front may keep the client's open), and after any other answer it gives
-      without reading a body that was sent (those 404s, a preflight). A client still sending a large body may see
+      (`Connection: close`; a proxy in front may keep the client's open), and after its guards' 404s (the rules
+      above) and a preflight, which it gives without reading a body that was sent. A client still sending a large
+      body may see
       the connection reset instead of the 413: a lost answer. In production the ingress answers first; on staging
       this is the only problem+json 413. It is the API's own answer, so unlike the ingress's it carries a `detail`,
       `X-Request-ID`, `X-Server-Time` and, for an allowlisted origin, the CORS headers. The payment webhook keeps
@@ -2469,7 +2471,8 @@ paths:
         or processed. A copy that can be read when none of the stored ones could is stored once more and processed.
         **Only this spelling of the path** reaches the operation: any percent-encoding, another case, an empty
         segment or a trailing slash is 404 at the API (400 at the ingress for an encoded `/` or `//`), and nothing
-        is stored.
+        is stored. A body over 16 KiB on a path that differs only in case after `/v1/webhooks/` gets the API's 413
+        first (see Body size), and so does one sent with another method on this path.
         **A payment notify** decides only if its `notifyTime` is fresh (at most 24 hours old and 5 minutes ahead).
         One with an older, future-dated or unreadable `notifyTime` only makes the server ask telebirr if it names an
         order of ours that isn't PAID (an unknown order is flagged, below), and that answer decides: the notify's
