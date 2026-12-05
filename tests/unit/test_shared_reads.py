@@ -14,7 +14,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from starlette.types import Message, Receive, Scope, Send
@@ -342,6 +342,22 @@ async def test_kind_is_part_of_the_key() -> None:
     assert (every.json(), kits.json(), products.json()) == ({"n": 1}, {"n": 2}, {"n": 3})
     assert (await _get(cache, "/v1/drops", query=b"kind=kit&status=upcoming")).json() == {"n": 2}
     assert route.calls == 3 and len(cache) == 3
+
+
+async def test_a_replay_carries_the_server_time_of_its_own_send() -> None:
+    """B33 (0.13.41, the server-time rule): the API's header middleware stands outside the cache, as
+    `app/entrypoints/api.py` stacks them, so a replay's `X-Server-Time` is stamped when it goes out, never the
+    first answer's. The middleware's clock is the test's (moved by hand: B13a)."""
+    from app.entrypoints.api import ResponseHeadersMiddleware
+
+    route, clock, stamp = Route(), Clock(), [1_000_000]
+    outer = ResponseHeadersMiddleware(_cache(route, clock), now_ms=lambda: stamp[0])
+    first = await _get(cast(SharedReadCache, outer))
+    stamp[0] += 4_000  # four seconds later, within the copy's N (10 s)
+    clock.set(clock.t + 4)
+    again = await _get(cast(SharedReadCache, outer))
+    assert route.calls == 1 and b"age" in again.headers  # served from the copy
+    assert (first.headers[b"x-server-time"], again.headers[b"x-server-time"]) == (b"1000000", b"1004000")
 
 
 async def test_headers_are_copied_before_they_are_sent_on() -> None:

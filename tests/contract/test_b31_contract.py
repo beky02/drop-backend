@@ -150,8 +150,12 @@ def test_is_registered_points_to_my_drops(contract: dict[str, Any]) -> None:
 
 
 def test_the_server_time_rule_names_the_shared_reads(contract: dict[str, Any]) -> None:
+    """B33 (0.13.41, drop-frontend's ask): `/config` stays excluded (the browser may reuse it); a shared
+    read's answer may be used, its header stamped as it goes out, replays included."""
     text = _flat(contract["info"]["description"])
-    assert "**Never take the offset from `GET /config`, nor from a shared read's anonymous answer**" in text
+    assert "**Never take the offset from `GET /config`**" in text
+    assert "nor from a shared read's anonymous answer" not in text
+    assert "also when the API replays it from its own copy" in text and "so it may be used" in text
 
 
 # Security MINOR 2, contract-keeper NIT 7: the only personal fields a shared read's 200 may hold are the ones

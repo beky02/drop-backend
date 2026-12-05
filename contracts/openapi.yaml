@@ -139,9 +139,12 @@ info:
       epoch milliseconds, the same database-clock estimate as the live socket's `serverTime` (the offset for
       countdowns outside the live room: `serverTime − (sentAt + rtt/2)`, from the lowest-round-trip answers, as with
       `pong`). It is for display only: every deadline is decided by the server. **Never take the offset from
-      `GET /config`, nor from a shared read's anonymous answer** (see the `Cache-Control` rule): it may come from a
-      cache (60 s; a shared read's N s), with a round trip near zero and the time it was first sent, and a client
-      can't tell. Browsers on an allowlisted origin (exact origins, a server setting for each process)
+      `GET /config`**: its `max-age=60` lets the browser reuse it from its own cache, with the time it was first sent
+      and a round trip near zero, and a client can't tell. A shared read's answer, token-less included (see the
+      `Cache-Control` rule), carries an `X-Server-Time` stamped when the API sent it, also when the API replays it
+      from its own copy (`max-age=0`: a browser never reuses one without asking the API), so it may be used
+      (0.13.41; no cache stands in front of the API: a change that puts one there changes this rule first).
+      Browsers on an allowlisted origin (exact origins, a server setting for each process)
       get CORS headers on every API answer, errors included: requests may carry `Authorization`, `Content-Type`,
       `Idempotency-Key` and `Signup-Token` with GET, POST, PUT, PATCH or DELETE (no cookies: credentials are not
       allowed), and `Access-Control-Expose-Headers: Retry-After, X-Server-Time` lets a mini-app on another origin

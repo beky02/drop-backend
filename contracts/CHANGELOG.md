@@ -36,6 +36,12 @@ event or golden change; migration 0025 (`products.kind`, `products.items`).
   ladder's fees, the cap the server enforces (no bid past the ladder's end), so a card shows its own figure without
   the detail read. `DropDetail` already carried it (now with `minimum: 0`). Lines about every drop keep reading
   `GET /config` `defaultDrop.maxSpendSantim`.
+- **Server time (info, drop-frontend's ask through /pm):** the offset rule no longer excludes the shared reads. A
+  shared read's answer, token-less included, carries an `X-Server-Time` stamped when the API sent it, also when the
+  API replays it from its own copy (the header middleware stands outside that copy; `max-age=0`, so a browser never
+  reuses one without asking), so a guest's "starts in" countdown may take its offset from the drop lists. Still
+  never from `GET /config` (`max-age=60`: the browser reuses it with its old header). No cache stands in front of
+  the API; one that did would change this rule first. Descriptions only: the server is unchanged.
 - **Frontend:** the kits row and big cards (`kind=kit`), the kit badge on winner cards, launch mode, the receipt's
   entry + bids and player count, the card's own max. No contract request is answered (the shapes came from the V3
   joint plan, step 3). **Sync 0.13.41:** generated types gain `ProductKind`, `KitItem`, `Config.display` and the new
