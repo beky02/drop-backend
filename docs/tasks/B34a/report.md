@@ -15,8 +15,9 @@ golden file, `ErrorCode`, flag or WS change; no money moves. Plan auto-approved 
   `POST /admin/polls` (`AdminPollCreate`), `POST /admin/polls/{pollId}/open`, `POST /admin/polls/{pollId}/close`
   (Idempotency-Key, no body), `GET /admin/polls` (the 20 newest with totals; `AdminPoll`). Info rules: the
   `Cache-Control` rule names the sixth shared read (N = 30; "All six send `Vary`"; a copy may show a poll up to 30 s
-  after its end or a close), the ingress rate-limit sentence names the read, the admin roles sentence names polls.
-  CHANGELOG 0.13.43 says what the mini-app sees (nothing to build until B34b; send the read without the token).
+  after its end or a close; "ignore it" names the poll), the admin roles sentence names polls (the list not
+  audited). No ingress rate limit on the read, so no 429. CHANGELOG 0.13.43 says what the mini-app sees (nothing to
+  build until B34b; send the read without the token) and what drop-frontend's mocks need to sync.
 - **Migration 0026** (down_revision 0025): the three tables with their CHECKs (titles and labels 1–120 characters,
   one line; `opens_at < ends_at <= opens_at + 90 days`; times to the millisecond; the status/time pairs);
   `polls_one_open` (a unique index over the OPEN rows); `guard_poll` (born a DRAFT, never removed, title and times
@@ -26,20 +27,23 @@ golden file, `ErrorCode`, flag or WS change; no money moves. Plan auto-approved 
   to `poll_options (poll_id, id)`, an index on (poll_id, option_id), and `guard_poll_vote` (OPEN and inside its
   times by `clock_timestamp()`, the poll row `FOR SHARE`, `created_at` stamped): B34b's backstops. No truncate on
   any of the three. Grants: `drop_app` SELECT, INSERT, and UPDATE (status) on `polls` only; `drop_readonly` reads
-  `poll_votes` without `user_id`. 2 s `lock_timeout`; the downgrade refuses (23001) while a poll exists.
+  nothing of `poll_votes`. The vote guard and `guard_poll` read the clock once, after the row's lock; the 90-day
+  bound is 2,160 hours. 2 s `lock_timeout`, between drops; the downgrade refuses (23001) while a poll exists.
 - **`app/core/polls.py`:** `percents` (largest remainder; ties to the larger count, then the earlier option),
   `status_at` / `is_current` (an OPEN poll is CLOSED from its end); 100 % lines and branches.
 - **`app/modules/polls`** (new): `repo.py` (fixed statements; the current poll with one clock per statement; one
   grouped count per option), `service.py` (`current_poll`, `public_poll`, `create`, `open_poll` with the ended-OPEN
-  close first and 23505 / 23514 → 409, `close_poll`, `newest`), `router.py` (`GET /polls/current`: a per-process
-  cap and a 2 s statement limit → 503), `interface.py`, `README.md`.
+  close first and 23505 / 23514 → 409, `close_poll`, `newest`), `router.py` (`GET /polls/current`: two
+  per-process caps of 2, the cache's own read apart from the rest, and a 2 s statement limit → 503),
+  `interface.py`, `README.md`.
 - **`app/modules/admin`:** `polls_router.py` (key lock → replay → `modules/polls` → store → audit last:
   `poll.created`, `poll.opened`, `poll.closed` with counts, times and statuses, no text); `AdminPollCreateIn`
   (`Name` rules for the title and labels, distinct labels by casefold, the time bounds at `[body, endsAt]`, times
   floored to the ms) and `admin_poll_out` in `schemas.py`; `router.py` includes it; README rows.
 - **The HTTP stack:** `app/entrypoints/api.py` mounts `polls_router` (one import, one `MODULE_ROUTERS` entry);
   `app/shared/shared_reads.py` adds the `GET /polls/current` row (N = 30) and `/v1/polls` to `_PREFIXES`.
-- **Ingress:** `location = /v1/polls/current` in the public nginx template under the public reads' per-address limit.
+- **Ingress:** `location = /v1/polls/current` in the public nginx template, with no per-address limit (as
+  `/v1/drops`); `infra/deploy/nginx/README.md` items 1 and 6 say so.
 - **Docs:** `app/core/README.md`, the admin README, the new polls README, four poll requests in the staging Postman
   collection, B34's spec (the split line), B34a's spec, B34b's spec.
 - **Tests:** see §2; registries updated (`tests/_db.py` `DATA_TABLES`, `test_db_roles.py`, `test_migrations.py`,
