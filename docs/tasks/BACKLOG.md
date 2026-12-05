@@ -679,7 +679,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   CPU): one shared cause or capacity — enough for B30a's plan; their wasted Home ticket is theirs. **Done: B30a**
   (both logs used, report §1–§2; whether pongs kept arriving during the 2 Dec stuck spell: not kept, F62 came after
   2 Dec; remove at the next close)
-- [ ] drop-frontend (their call; /pm relays B30a report §5 item 3 at the merge): 4 Dec's slow pongs (1.0–2.9 s) were
+- [x] drop-frontend (their call; /pm relays B30a report §5 item 3 at the merge): 4 Dec's slow pongs (1.0–2.9 s) were
   delayed outside the gateway (in the tester's tab, or on the network path; the logs can't tell which), so a
   paid plan won't remove them. The only client rule they could reach is 3 s without a frame → "stale" (the bid button
   off, "reconnecting"): about 1–2 s, three times in 8 minutes on a quiet room, if the delay was on the path (if the
@@ -687,7 +687,11 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   beside slow pongs (a 0.5 s timer-drift meter or a long-task observer; round trips by `performance.now()`); log the
   stale state in F62; the next staging drop on a quiet machine or a phone, with `?livelog=1` on every tester's device
   and one tester on a second network; a wider stale window if they propose one. Widening loosens TDD §9's 3 s: the
-  owner's call, and drop-backend amends TDD §9 if the owner agrees — B30a report §2.3, §5 item 3 — before the demo
+  owner's call, and drop-backend amends TDD §9 if the owner agrees — B30a report §2.3, §5 item 3 — before the demo. **Answered 5 Dec 2026** (their PM, via /pm): the
+  tab's lag, `performance.now()` round trips and each entry to and exit from the stale state go into F62's log
+  (their F76); the next staging run on a quiet machine, and a tester on a second network if they can (phones need a
+  log hand-over first); TDD §9's 3 s stale window stays (no evidence it is too tight; F76 measures it). Nothing for
+  drop-backend; remove at the next close
 - [ ] Ethio Telecom accepts the proposal and the demo — B16 spec, 25 Nov 2026 — unblocks telebirr phase 2
   (B09f, B09i, B09k, B09m, login with telebirr)
 - [ ] telebirr's answers to Q1–Q4 (`docs/telebirr.md`) and the legal check — B09 — unblock the real adapter

@@ -59,8 +59,7 @@ F11 builds on B26c. M3: B23f (the photo). Before paid production: B20e (top-ups)
   Postgres, 0017, 0020–0024 (`MEDIA_HOST` placeholder), break count; paid production: B20e, KYC,
   `PRODUCT_IMAGE_HOSTS` (B29); pilot: B18 A/B, B21a knee (with B30's K), B18a's MINORs 3/4; launch: B12 (S3, S4 →
   B12f, S2, K), B16b's M1 share, the gate's old-row code (B25a), the 6–8-phase query (§4).
-- **Waiting on others:** drop-frontend: B30a's note on the 3 s "stale" rule and the tab's own lag (their call; a wider
-  window is yours, then TDD §9), their sync of 0.13.39 and 0.13.40, their 024 → `in-contract`, F75's merge (026's
+- **Waiting on others:** drop-frontend: their sync of 0.13.39 and 0.13.40, their 024 → `in-contract`, F75's merge (026's
   file); F64's smoke keeps its 6 s wait until B31a's postpone check. Your admin UI design → V14's plan. AfroMessage's
   sender name → production SMS. The media host → B23f. drop-frontend's host and its /d/ forward → share links on
   staging.
