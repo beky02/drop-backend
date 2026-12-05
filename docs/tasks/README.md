@@ -39,8 +39,11 @@ F11 builds on B26c. M3: B23f (the photo). Before paid production: B20e (top-ups)
   kits (a product kind with items, a `kind` filter on the lists), launch mode in `GET /config`, each drop's
   `maxSpendSantim` (shapes confirmed by drop-frontend's PM, 5 Dec; their kits row and launch mode wait on it; M, one
   contract version and one migration, no perf path). It shares no file, contract version or migration with B28b, so
-  it can run alongside it. Polls and Telegram sign-in (the owner's yes, 5 Dec) get their specs next
-  (`docs/v3-joint-plan.md`). Then [B32](B32/spec.md) — the close and the cancel on the socket with no read per player (drop-frontend's 026,
+  it can run alongside it. Then [B34](B34/spec.md) — the vote, "You pick the next prize": polls, one vote per
+  player, shared totals (the owner's "lets have the vote", 5 Dec; drop-frontend's F81; M–L, new module and
+  migration), and [B35](B35/spec.md) — sign in with Telegram, one account per phone number (the owner's yes, 5 Dec;
+  drop-frontend's F82; L, may split; flag OFF by default; a possible owner question at its plan gate about linking an
+  existing account without an SMS code; the owner creates the bot). Then [B32](B32/spec.md) — the close and the cancel on the socket with no read per player (drop-frontend's 026,
   F75; additive contract; M, or L split at its plan gate; perf: engine and gateway), once you say go;
   [B21j](B21j/spec.md) — the leave's in-progress rule, after your D1 and the quiet slot's perf; [B12h](B12h/spec.md) —
   503s in the contract, after B21j. Each contract change takes the next free patch (0.13.41 the first).
