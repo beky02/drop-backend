@@ -2371,7 +2371,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   team test). Changing the default for every drop is a task with drop-frontend: `core.clock.DEFAULT_PHASES` and
   `tools/gen_golden.py` (golden CSVs: the owner's word, and drop-frontend uses the same files), `GET /config`
   `defaultDrop`, the Postman body, `tools/staging_drops.py`, the rules screen's "5:00 → 3:00 → …", the practice
-  drop, PRD §1.1 / §4.3, ADR-020 — the owner's decision after the staging trial
+  drop, PRD §1.1 / §4.3, ADR-020. drop-frontend checked (5 Dec 2026): nothing in the mini-app assumes the default
+  phases (the room, waiting room and Detail use each drop's own; How it works and the practice drop read
+  `defaultDrop`); in the trial, watch a bid's round trip against the 0:10 Last call on 3G — the owner's decision
+  after the staging trial
 - [ ] A SUSPENDED or CLOSED account can't withdraw `showMaskedPhone` (`current_user` answers 403 for it), and
   `users.service.public_identities` / `bid_identity` have no status filter, so its opted-in 2-digit mask stays in
   the public log, the winners list and live views. Either hide the mask for a non-ACTIVE account in
