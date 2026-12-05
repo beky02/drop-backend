@@ -30,28 +30,34 @@ def test_the_ingress_paragraph_names_the_apis_own_cap(contract_full: dict[str, A
     public, admin = PUBLIC_MAX_BODY_BYTES, ADMIN_MAX_BODY_BYTES
     assert (public, admin) == (16 * 1024, 64 * 1024)
     said = (
-        "The API caps request bodies itself as well, at the same numbers, wherever it runs (0.13.42): a body "
-        f"over 16 KiB ({public:,} bytes), or over 64 KiB ({admin:,}) on the admin endpoints, is answered 413 "
-        "`VALIDATION` before the token, the Idempotency-Key or the body is checked, so nothing was changed, "
-        "and the connection is closed after the answer (`Connection: close`)."
+        "- Body size (0.13.42): The API caps request bodies itself as well, at the same numbers, wherever it "
+        f"runs: a body over 16 KiB ({public:,} bytes), or over 64 KiB ({admin:,}) on the admin endpoints, is "
+        "answered 413 `VALIDATION` before the token, the Idempotency-Key or the body is checked, so nothing "
+        "was changed. This holds on any path the API's own 404 rules let through, served or not"
     )
     assert said in info
     assert (
         "413 `VALIDATION` for a body over 16 KiB (8 KiB on the webhook, 64 KiB on the admin ingress)" in info
     )
     assert "unlike the ingress's it carries a `detail`, `X-Request-ID`, `X-Server-Time`" in info
-    assert "The webhook keeps its own rule (see its operation: 400 over 8 KiB at the API)." in info
+    assert "The API closes its connection after the answer (`Connection: close`; a proxy in front" in info
+    assert (
+        "The payment webhook keeps its own rule (see its operation: over its size limit, 8 KiB by default"
+        in info
+    )
+    assert "(a body over the size cap gets 413 first: see Body size)" in info  # Conventions' bodies rule
 
 
 def test_the_webhook_keeps_its_400(contract_full: dict[str, Any]) -> None:
     webhook = _flat(contract_full["paths"]["/webhooks/telebirr/payment"]["post"]["description"])
     assert "within the size limit (8 KiB by default; a larger body is never verified)" in webhook
     assert "it is answered 400" in webhook
+    assert "The API's own 16 KiB body cap doesn't apply to this operation." in webhook
 
 
 def test_the_changelog_says_what_changed() -> None:
     entry = _entry("0.13.42")
     assert "B28b" in entry and "descriptions only" in entry
     assert "A body of exactly the cap is accepted." in entry
-    assert "400 over 8 KiB at the API, never this 413" in entry
+    assert "so 400, or 429 over its rate limit, never this 413" in entry
     assert "Frontend:** nothing to build." in entry

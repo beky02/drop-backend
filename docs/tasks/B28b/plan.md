@@ -104,6 +104,18 @@ left: B12a (the stall meter), B12b (`/docs` off, CF-Connecting-IP, CORS on the i
 2. The webhook: the contract (its operation) and criterion 2 keep the API's 400 over 8 KiB. A general 16 KiB cap
    would turn a webhook body over 16 KiB into 413 on staging, so the webhook path is excluded (D1, D3).
 3. `render-staging.md` says "No request-body limit". Corrected here (in scope).
+4. (Found during the work: B33's session relayed the project lead's note.) The contract's 64 KiB admin cap is
+   production's nginx limit since B12. `AdminProductCreate`'s maxima (B29) can exceed it. Measured on valid bodies,
+   every field at its maximum, compact JSON:
+   - all-ASCII text with 12 image URLs of 2,048 characters: 39,459 bytes;
+   - Amharic as raw UTF-8 (what `JSON.stringify`, Postman and httpx send): 68,179 bytes with those URLs, 44,803
+     with 100-character URLs;
+   - Amharic `\u`-escaped: 87,883 bytes even with short URLs.
+
+   B33's kit items add about 4–6 KB. This predates B28b, and B28b doesn't resolve it silently. It keeps the
+   contract's number (the spec's rule) and leaves it as a follow-up for the lead and the owner: raise the admin cap
+   in nginx, the contract and `ADMIN_MAX_BODY_BYTES` (128 KiB covers every raw-UTF-8 worst case, items included),
+   or have the contract say a product body must fit the admin cap. A realistic product body is a few KB.
 
 ## Risks
 - Keep-alive: a refusal leaves the body unread. `Connection: close` on every 413 (S2-14), proven on a real uvicorn.
