@@ -5455,7 +5455,10 @@ components:
             by the server's clock
         opensAt: { type: string, format: date-time }
         endsAt: { type: string, format: date-time }
-        openedAt: { type: [string, "null"], format: date-time, description: When it was opened (null for a DRAFT, and for a DRAFT that was closed) }
+        openedAt:
+          type: [string, "null"]
+          format: date-time
+          description: When it was opened (null for a DRAFT, and for a DRAFT that was closed)
         closedAt:
           type: [string, "null"]
           format: date-time
