@@ -26,7 +26,7 @@ server {
     include /etc/nginx/drop/problems.conf;
     access_log /var/log/nginx/access.log drop_admin;
 
-    client_max_body_size 64k;
+    client_max_body_size 128k;  # ADMIN_MAX_BODY_BYTES (B28b: a product at every maximum in raw UTF-8)
     merge_slashes off;
     include /etc/nginx/drop/admin_sources.conf;  # the VPN's or the office's addresses (TDD §8.2), else 403
 

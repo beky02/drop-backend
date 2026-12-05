@@ -28,6 +28,11 @@ the outbox relay's `drops` channel (`AppResources.drop_feed`, the gateway's `Red
 engine's change to a drop ends the cache's drop copies within the relay's lag (`shared_reads.DropChanges`).
 The lifespan asks it for `drops` before its start and stops it at shutdown; startup never waits for Redis
 (while the feed is down a copy lasts its N).
+
+B28b (contract 0.13.42): `BodyCap` refuses a request body over the ingress's numbers with 413 `VALIDATION`
+before routing, so before any dependency reads a token or a key: staging has no nginx in front (Render), and
+FastAPI reads a route's whole body before its dependencies run. In production nginx answers first; this is
+its second line.
 """
 
 from __future__ import annotations
@@ -35,6 +40,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import time
+from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -47,6 +54,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.datastructures import Headers
 from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -101,6 +109,11 @@ API_PREFIX = "/v1"
 ADMIN_PREFIX = API_PREFIX + "/admin"
 WEBHOOKS_PREFIX = API_PREFIX + "/webhooks"
 GUARDED_PREFIXES = (ADMIN_PREFIX, WEBHOOKS_PREFIX)  # answer only to their plain spelling (RawPathGuard)
+# B28b: the POST routes that read and cap their own body (the payment webhook: `WEBHOOK_MAX_BODY_BYTES`, its
+# 400 and its evidence, B09d). `BodyCap` leaves them alone; every other request is capped, another method on
+# the same path included (security review m1: its 405 would leave the body unread).
+OWN_BODY_CAP: Final = frozenset({WEBHOOKS_PREFIX + "/telebirr/payment"})
+REFUSALS_SAID_EVERY_S: Final = 60.0  # B28b: `body_cap.refused`, at most once a minute per process
 # Cache-Control (B05 plan D12, security review L5): every response is `no-store` unless it is a shared read's
 # anonymous 200, `/config`'s 200 or 304, or the health check. Fails closed: a path we don't recognise is never
 # cached. B18: `GET /config` is `public, max-age=60`, and every cacheable answer varies on `Origin` (a CORS
@@ -177,11 +190,26 @@ def _dot_segment(path: str) -> bool:
     return any(segment in (".", "..") for segment in path.split("/"))
 
 
+def _declares_body(headers: Iterable[tuple[bytes, bytes]]) -> bool:
+    """A `Transfer-Encoding`, or a `Content-Length` that isn't 0: the request says a body follows."""
+    return any(
+        name == b"transfer-encoding" or (name == b"content-length" and value.strip() != b"0")
+        for name, value in headers
+    )
+
+
+def _close_if_unread(scope: Scope) -> dict[str, str] | None:
+    """B28b (security review m1): an answer given without reading a declared body closes the connection, else
+    uvicorn would read and drop the rest for as long as the client sends it."""
+    return {"Connection": "close"} if _declares_body(scope.get("headers", ())) else None
+
+
 async def _refuse(scope: Scope, receive: Receive, send: Send) -> None:
-    """404 for HTTP; for a WebSocket, a close before the handshake (uvicorn answers 403), never a silent
-    return, which uvicorn logs as an error."""
+    """404 for HTTP (closing the connection when a body was sent: it is never read); for a WebSocket, a close
+    before the handshake (uvicorn answers 403), never a silent return, which uvicorn logs as an error."""
     if scope["type"] == "http":
-        await problem_response(ProblemError(ErrorCode.NOT_FOUND, 404))(scope, receive, send)
+        err = ProblemError(ErrorCode.NOT_FOUND, 404)
+        await problem_response(err, headers=_close_if_unread(scope))(scope, receive, send)
     else:
         await send({"type": "websocket.close", "code": 1008})
 
@@ -267,6 +295,130 @@ class GuardedCORSMiddleware(CORSMiddleware):
             await self.simple_response(scope, receive, send, request_headers=Headers(scope=scope))
             return
         await super().__call__(scope, receive, send)
+
+    def preflight_response(self, request_headers: Headers) -> Response:
+        """B28b (security review m1): a preflight is answered here, outside `BodyCap`, without reading a body,
+        so one that declares a body closes the connection after the answer."""
+        response = super().preflight_response(request_headers)
+        if _declares_body((k.encode("latin-1"), v.encode("latin-1")) for k, v in request_headers.items()):
+            response.headers["Connection"] = "close"
+        return response
+
+
+def _too_large(cap: int) -> ASGIApp:
+    """The 413: problem+json that quotes no byte of the body; `Connection: close`, since the body wasn't read
+    to its end (S2-14: uvicorn would otherwise drain the rest to keep the connection)."""
+    err = ProblemError(ErrorCode.VALIDATION, 413, f"the request body is over {cap} bytes")
+    return problem_response(err, headers={"Connection": "close"})
+
+
+def _framing(scope: Scope) -> tuple[int | None, bool]:
+    """The request's first `Content-Length` (None: absent) and whether it frames the body: only one, all
+    digits, and no `Transfer-Encoding` beside it. uvicorn's parsers refuse most other spellings before the
+    app, not all (h11 frames a length beside `Transfer-Encoding` by the latter; httptools takes `99999 ` with
+    a trailing space); here any other spelling means the body is counted."""
+    length, framed = None, True
+    for name, value in scope.get("headers", ()):
+        if name == b"content-length":
+            if length is None and value.isdigit():
+                length = int(value)
+            else:
+                framed = False
+        elif name == b"transfer-encoding":
+            framed = False
+    return length, framed and length is not None
+
+
+async def _read_up_to(receive: Receive, cap: int) -> tuple[list[Message], bool]:
+    """The body's messages as they came, to its end or to the first one that takes the bytes past `cap` (True:
+    over). A disconnect ends it too, kept for the app as it came. That last message is as large as the server
+    read it (up to its read size, 256 KiB with uvloop), held only until the answer."""
+    messages: list[Message] = []
+    read = 0
+    while True:
+        message = await receive()
+        messages.append(message)
+        if message["type"] != "http.request":
+            return messages, False
+        read += len(message.get("body", b""))
+        if read > cap:
+            return messages, True
+        if not message.get("more_body", False):
+            return messages, False
+
+
+def _replayed(messages: list[Message], receive: Receive) -> Receive:
+    """`receive` for the app: the messages already read, then the server's own."""
+    pending = deque(messages)
+
+    async def replay() -> Message:
+        return pending.popleft() if pending else await receive()
+
+    return replay
+
+
+class BodyCap:
+    """B28b (contract 0.13.42): a request body over its cap answers 413 `VALIDATION` before routing, so
+    before any dependency runs: the ingress's rule where no ingress stands (Render staging), its second line
+    where one does.
+
+    The cap goes by path, as the guards fold it (it runs inside them, so the path is plain and on this
+    process's surface): `admin_bytes` on the admin paths, none on `OWN_BODY_CAP`, `public_bytes` on every
+    other path.
+    - A `Content-Length` over the cap: refused at once; the app isn't called and no byte is read.
+    - A `Content-Length` within it that frames the body (`_framing`): the app gets the request untouched. The
+      server frames the body by that length (h11 and httptools alike), so it can't carry more. Bids take this
+      path.
+    - No such `Content-Length` (chunked, or none at all): the body is read here first, to its end or to the
+      first message that takes it past the cap (then refused; nothing past that message is read). Read whole,
+      it is handed to the app as it came. A route that never reads its body (no body parameter, a 404) gets
+      the same 413 as one that does.
+    """
+
+    def __init__(
+        self, app: ASGIApp, public_bytes: int, admin_bytes: int, now: Callable[[], float] = time.monotonic
+    ) -> None:
+        self.app = app
+        self.public_bytes = public_bytes
+        self.admin_bytes = admin_bytes
+        self.now = now  # when a refusal was said (`refused`): monotonic, never a deadline
+        self.unsaid = 0  # refusals since the last `body_cap.refused`
+        self.said_at: float | None = None
+
+    def cap_of(self, scope: Scope) -> int | None:
+        route = _route_path(scope)
+        if scope.get("method") == "POST" and route in OWN_BODY_CAP:
+            return None
+        return self.admin_bytes if _is_admin(route) else self.public_bytes
+
+    def refused(self, cap: int) -> ASGIApp:
+        """The 413, counted (security review m3: deployed processes run without uvicorn's access log). The
+        count is said at most once a minute per process, with the cap only: no address, path or query (rule
+        11)."""
+        # the tail of a burst is said with the next refusal, however late (security re-review)
+        self.unsaid += 1
+        at = self.now()
+        if self.said_at is None or at - self.said_at >= REFUSALS_SAID_EVERY_S:
+            get_logger(__name__).warning("body_cap.refused", refused=self.unsaid, cap=cap)
+            self.said_at, self.unsaid = at, 0
+        return _too_large(cap)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or (cap := self.cap_of(scope)) is None:
+            await self.app(scope, receive, send)
+            return
+        length, framed = _framing(scope)
+        if length is not None and length > cap:
+            await self.refused(cap)(scope, receive, send)
+            return
+        if framed:
+            await self.app(scope, receive, send)
+            return
+        messages, over = await _read_up_to(receive, cap)
+        if over:
+            await self.refused(cap)(scope, receive, send)
+            return
+        await self.app(scope, _replayed(messages, receive), send)
 
 
 class ResponseHeadersMiddleware:
@@ -555,6 +707,10 @@ def create_app(
             lead_bound_s=clock_sample_bound_s(settings),  # the longest one read should take
             changes=changes,  # B31a: a drop change ends the drop copies
         )
+    # B28b: inside the guards (a path they refuse stays 404 whatever its size), outside the cache and routes
+    app.add_middleware(
+        BodyCap, public_bytes=settings.public_max_body_bytes, admin_bytes=settings.admin_max_body_bytes
+    )
     app.add_middleware(RawPathGuard)
     app.add_middleware(SurfaceGuard, surface=settings.api_surface)  # B12 D6, before routing
     if settings.cors_origin_list:  # B18 (G5): outside the guards, so their problem answers are readable

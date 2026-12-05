@@ -1,5 +1,45 @@
 # Contract changelog
 
+## 0.13.42 — 2026-12-05
+Patch bump (after B33's 0.13.41). B28b (5 Dec 2026; from B28a's reviews: staging has no nginx in front, and nothing
+in the API capped a request body but the webhook's 8 KiB, so a body of any size was read whole): **the API caps
+request bodies itself, at the ingress's numbers, and the admin number is now 128 KiB.** Not breaking: no
+operation, field, status, `ErrorCode`, WS event, migration or golden change; descriptions only. In production nginx
+answers first; the API's cap is its second line. The one production change takes more, never less: the admin
+ingress's limit rises from 64 KiB to 128 KiB.
+- **Body size (info, a new bullet after the ingress paragraph, whose 0.13.40 sentence "This whole paragraph is
+  production's" stands):** wherever it runs, the API answers a body over 16 KiB (16,384 bytes), or over 128 KiB
+  (131,072) on the admin endpoints, with 413 `VALIDATION` before the token, the Idempotency-Key or the body is checked
+  (nothing was changed). It refuses by `Content-Length` or, for a body without one, as soon as the bytes read pass
+  the cap. A body of exactly the cap is accepted. This holds on any path the API's own 404 rules let through, so such
+  a body to a path the API doesn't serve gets the 413, not the 404 (a CORS preflight is answered as a preflight).
+  The API closes its connection after the answer (`Connection: close`; a proxy in front may keep the client's
+  open), and after its guards' 404s and a preflight, which it gives without reading a body that was sent. A
+  client still sending a large body may see the connection reset instead of the 413: a lost answer. In production
+  the ingress answers first; on staging the API's is the only problem+json 413. The API's answer has the ingress's `type`, `title`, `status` and
+  `code`, and unlike the ingress's it carries a `detail`, `X-Request-ID`, `X-Server-Time` and, for an allowlisted
+  origin, the CORS headers. Conventions' "Request bodies are exact" points to it: the 413 comes before the 422 of a
+  body that can't be read.
+- **The admin limit, 64 KiB → 128 KiB** (the ingress paragraph and Body size; the owner's word, 5 Dec 2026). With
+  every field at its maximum, an `AdminProductCreate` body can pass 64 KiB. Measured on valid bodies:
+  - all-ASCII text with 12 image URLs of 2,048 characters: 39,459 bytes;
+  - Amharic as raw UTF-8 (what browsers, Postman and httpx send): 68,179 bytes;
+  - 4-byte characters as raw UTF-8: 82,539 bytes;
+  - B33's kit items (0.13.41) add up to about 6 KB.
+
+  128 KiB holds all of these, so the admin ingress and the API accept every such product body sent as raw UTF-8. A
+  client that `\u`-escapes non-ASCII text can still pass 128 KiB with every field at its maximum (Amharic about 88 KB,
+  4-byte characters about 197 KB): send JSON as UTF-8.
+- **The webhook** keeps its own rule (its operation): over its size limit (8 KiB by default) a body is unverified,
+  so 400, or 429 over its rate limit, never this 413. Its sentence on the ingress's 413 and 403 now says
+  "in production", as 0.13.40 did for the others, and adds that the API's 16 KiB cap doesn't apply there. Its
+  spelling rule adds that a body over 16 KiB gets the 413 first on a path that differs only in case after
+  `/v1/webhooks/`, and with another method on its path.
+- **Frontend:** nothing to build. No mini-app body comes near 16 KiB (the largest public body is a support case of
+  2,000 characters). **Admin (V14):** send product bodies as UTF-8 JSON (`JSON.stringify` does); any product within
+  `AdminProductCreate`'s limits then fits 128 KiB. A 413 `VALIDATION` is final: don't retry it. No request is answered.
+  **Sync 0.13.42:** generated types unchanged (descriptions only); marks unchanged by this patch.
+
 ## 0.13.41 — 2026-12-05
 Patch bump (after B25e's 0.13.40). B33 (5 Dec 2026, the V3 Home's small additions; shapes confirmed by
 drop-frontend's PM in the V3 joint plan): **business kits, the winner receipt's player count and entry fee, launch

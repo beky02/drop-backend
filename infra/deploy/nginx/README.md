@@ -60,7 +60,8 @@ at it; the rest needs the API's cooperation (`TRUSTED_PROXY_IPS` = that LB).
    for itself; nginx also ends the path at a `#` when it normalises, while uvicorn drops the fragment. Then the
    API only ever sees the spelling the ingress matched (B05 and B12 security reviews).
 3. **Body limits:** 16 KiB public (the largest body is a 2,000-character support case), 8 KiB on the webhook
-   (`WEBHOOK_MAX_BODY_BYTES`), 64 KiB admin.
+   (`WEBHOOK_MAX_BODY_BYTES`), 128 KiB admin (`ADMIN_MAX_BODY_BYTES`: a product at every maximum in raw UTF-8,
+   B28b). The API applies the public and admin numbers itself too, as a second line.
 4. **Set** `X-Forwarded-For` to the client's address; drop the client's own `X-Forwarded-For`, `Forwarded` and
    `X-Real-IP`. Set `X-Request-ID` to the LB's own id and log it, so a client never picks the id on the API's
    log lines and an edge line joins the API's.

@@ -169,7 +169,7 @@ PERF_PATHS: Final = (
     "app/modules/topups/router.py",  # its route
 )
 HTTP_STACK: Final = (
-    "app/entrypoints/api.py",  # RawPathGuard, SurfaceGuard, GuardedCORSMiddleware, ResponseHeadersMiddleware
+    "app/entrypoints/api.py",  # RawPathGuard, SurfaceGuard, BodyCap, GuardedCORSMiddleware, the headers
     "app/shared/logging.py",  # RequestIdMiddleware
     "app/shared/ratelimit.py",  # the webhook's QueuedCap, the bid route's limit (a Redis round trip)
     "app/shared/json_body.py",  # JsonRoute: every route's body
