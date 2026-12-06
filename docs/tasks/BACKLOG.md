@@ -2008,6 +2008,13 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   Check: `SELECT has_any_column_privilege('drop_readonly', 'idempotency_keys', 'SELECT')` is false; with a poll open,
   vote once with a session (Postman or the app): 201 `{poll, choice}`, then `GET /v1/me` shows `openPollChoice` —
   B34b report §6 — at the next redeploy, before drop-frontend tests F81's vote on staging
+- [ ] **Kit drops on staging, after that redeploy** (drop-frontend's F85 guest hero, the owner's ask via their PM,
+  6 Dec): staging needs 0025 for kits. /pm makes them through the admin API (`POST /admin/products` kind KIT with
+  its items, then `POST /admin/drops`), never a database script. Make 3–4 upcoming kits days apart (GAMING, BARBER,
+  CAFE, JUICE), each with its own photo, plus a live drop when the owner looks. Local dev has them since 6 Dec
+  (Unsplash photos on `images.unsplash.com`). On staging, that host goes into our `PRODUCT_IMAGE_HOSTS` and their
+  `DROP_IMAGE_ORIGINS` together (the owner's call), or the photos come from a host already listed. The
+  reusable seed option is its own proposed task.
 - [ ] **B28, the owner's first staging deploy** (render-staging.md "First deploy" steps 1–7, then the Smoke
   checklist). Checked only there: Render's proxy chain (`tools/render_probe.py`, step 7, D4); CREATEROLE on
   Render's database user (if the pre-deploy stops, stop and ask); the admin API at `drop-staging-admin`'s URL (B28a
