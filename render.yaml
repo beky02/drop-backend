@@ -270,9 +270,11 @@ envVarGroups:
       - key: SUPPORT_CALLS_FROM
         value: "+251900000000"
       # The product photos' hosts (B29): exactly the hosts in drop-frontend's CSP (DROP_IMAGE_ORIGINS), or the app
-      # blocks a photo the admin API accepted. www.samsungplaza.com.np: the owner, 3 Dec 2026 ("Allow that host")
+      # blocks a photo the admin API accepted. www.samsungplaza.com.np: the owner, 3 Dec 2026 ("Allow that host").
+      # images.unsplash.com: the business kits' photos (drop-frontend's F85 guest hero), the owner, 6 Dec 2026
+      # ("Allow on staging", then "Yes, add it" here); their DROP_IMAGE_ORIGINS gains it in the same redeploy
       - key: PRODUCT_IMAGE_HOSTS
-        value: cms.smcyberzone.com,www.samsungplaza.com.np
+        value: cms.smcyberzone.com,www.samsungplaza.com.np,images.unsplash.com
       - key: CONSENT_VERSION
         value: "2026-11-19"
       # AfroMessage's default sender: allowed outside production ("only if beta testing", the owner, 30 Nov 2026)
