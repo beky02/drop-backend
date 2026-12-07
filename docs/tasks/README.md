@@ -24,14 +24,14 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 7 Dec 2026, main `bb6aafd` (contract 0.13.44, migration head 0027). B36 is built on `task/B36` and waits for
-your merge: the drop and kit pages' prize content (contract 0.13.45, migration 0028). Staging runs 0.13.44 (redeployed
-7 Dec). M1 built: your AfroMessage test send left (B16b). M2: V14 / F11 builds on B26c. M3: B23f (the photo). Before
+Updated 7 Dec 2026, main `90177a2` (contract 0.13.45, migration head 0028). B36 merged: the drop and kit pages'
+prize content. Staging runs 0.13.44 (redeployed 7 Dec); 0028 and the placeholder support link wait for your next
+redeploy (migrate first, between drops). M1 built: your AfroMessage test send left (B16b). M2: V14 / F11 builds on B26c. M3: B23f (the photo). Before
 paid production: B20e, P5, KYC.
 
-- **In flight:** [B36](B36/spec.md) — finished (report written), waiting for your merge
+- **In flight:** none
 - **Next:** [B35](B35/spec.md) — Telegram sign-in (L, ~5–6 h + gates; split at its plan gate: the account and status
-  first, then the bot and webhook). Your answer of 7 Dec (B36 first); starts after B36's merge (both add a migration).
+  first, then the bot and webhook). On your go.
 - **Then:** [B32](B32/spec.md) on your go (drop-frontend's request 026); [B21j](B21j/spec.md) after your D1;
   [B12h](B12h/spec.md) after B21j.
 - **Alongside, own session:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks in the invariants
