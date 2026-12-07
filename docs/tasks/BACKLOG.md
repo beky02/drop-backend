@@ -2008,6 +2008,11 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   Check: `SELECT has_any_column_privilege('drop_readonly', 'idempotency_keys', 'SELECT')` is false; with a poll open,
   vote once with a session (Postman or the app): 201 `{poll, choice}`, then `GET /v1/me` shows `openPollChoice` —
   B34b report §6 — at the next redeploy, before drop-frontend tests F81's vote on staging
+- [ ] **Replace the placeholder support Telegram link before real users** (the owner, 7 Dec 2026, via drop-frontend's
+  PM: "use dummy support telegram link for now"): `render.yaml` sets `SUPPORT_CHAT_URL` to
+  `https://t.me/drop_support_placeholder`, which nobody at DROP owns (anyone could claim the handle and receive
+  players' messages with their drop codes). Before any outside user: DROP's own Telegram link, in `render.yaml` and
+  production's settings; drop-frontend's mock /config too. Local dev: pass it on the next `make dev` restart.
 - [x] **Kit drops on staging, after that redeploy** (done 7 Dec 2026, after the owner's redeploy to 0.13.44: /pm
   through the admin API, a laptop-signed 15-minute OPS token; four kits at 20:00 Addis, DR-2VJQR Game zone 9 Dec,
   DR-7JAR8 Barber shop 11 Dec, DR-XCNY6 Café 13 Dec, DR-GFW1T Juice bar 15 Dec, Unsplash photos; three plain drops

@@ -264,6 +264,11 @@ envVarGroups:
         value: https://drop-frontend-gamma.vercel.app/legal/privacy?lang=am
       - key: PRIVACY_URL_EN
         value: https://drop-frontend-gamma.vercel.app/legal/privacy?lang=en
+      # PLACEHOLDER, not DROP's support account (the owner, 7 Dec 2026, via drop-frontend's PM: "use dummy support
+      # telegram link for now"). It shows the app's "Need help? We're on Telegram" card. Replace it with DROP's own
+      # Telegram link before real users (BACKLOG §3); nobody at DROP owns this handle, so anyone could claim it
+      - key: SUPPORT_CHAT_URL
+        value: https://t.me/drop_support_placeholder
       # OWNER: the support line players see, and the number the claims desk calls from (+ and digits)
       - key: SUPPORT_PHONE
         value: "+251900000000"
