@@ -1,7 +1,11 @@
 """B36: migration 0028 (plan D3, D4, D10): the prize content columns on `products` and their CHECKs, the wider
-`products_items_valid`, the all-or-none item values, the small images and the spec order. The CHECKs on the
-test database (at head); the refusal while a drop runs, the existing rows, and the downgrade with its refusal
-on the migration database."""
+`products_items_valid`, the all-or-none item values and their sum, the small images and the spec order. The
+CHECKs on the test database (at head); the refusal while a drop runs, the existing rows (no rewrite), and the
+downgrade with its refusal on the migration database.
+
+Postgres tests a row's CHECKs in the alphabetical order of their names, so a case meant for
+`products_items_valid` gives its values a sum the reference price matches (`products_item_values_sum` sorts
+first)."""
 
 from __future__ import annotations
 
@@ -27,6 +31,7 @@ CONTENT = "0028_product_content"
 IMG = "https://cdn.example.et/p/a.webp"
 IMG2 = "https://cdn.example.et/p/b.webp"
 ITEM = {"qty": 1, "name": "Chair"}
+HELPERS = ("all_https_image_urls", "kit_item_images", "kit_item_value_sum", "spec_keys_match")
 VALUED = [
     {"qty": 2, "name": "TV", "note": "43 inch", "valueSantim": 100, "imageSmall": IMG},
     {"qty": 1, "name": "PS5", "valueSantim": 0},
@@ -40,6 +45,8 @@ async def _insert(engine: AsyncEngine, **cols: Any) -> None:
         "items": "[]",
         "specs": "{}",
         "images": [IMG],
+        "image_small": None,
+        "reference_price_santim": None,
         "description": None,
         "key_facts": "[]",
         "highlights": "[]",
@@ -52,18 +59,18 @@ async def _insert(engine: AsyncEngine, **cols: Any) -> None:
         await conn.execute(
             text(
                 "INSERT INTO products (id, name, specs, condition, cost_santim, reference_evidence, stock, "
-                "kind, items, images, description, key_facts, highlights, business_ideas, images_small, "
-                "spec_order) "
+                "kind, items, images, image_small, reference_price_santim, description, key_facts, "
+                "highlights, business_ideas, images_small, spec_order) "
                 "VALUES (:id, 'P', CAST(:specs AS jsonb), 'NEW', 1, '{}', 1, :kind, CAST(:items AS jsonb), "
-                ":images, :description, CAST(:key_facts AS jsonb), CAST(:highlights AS jsonb), "
-                "CAST(:business_ideas AS jsonb), :images_small, :spec_order)"
+                ":images, :image_small, :reference_price_santim, :description, CAST(:key_facts AS jsonb), "
+                "CAST(:highlights AS jsonb), CAST(:business_ideas AS jsonb), :images_small, :spec_order)"
             ),
             {"id": uuid7(), **values},
         )
 
 
-def _kit(items: list[Any]) -> dict[str, Any]:
-    return {"kind": "KIT", "items": json.dumps(items)}
+def _kit(items: list[Any], reference: int | None = None) -> dict[str, Any]:
+    return {"kind": "KIT", "items": json.dumps(items), "reference_price_santim": reference}
 
 
 # ---------------------------------------------------------------- at head
@@ -77,13 +84,15 @@ def _kit(items: list[Any]) -> dict[str, Any]:
         {"highlights": json.dumps([{"title": "x" * 40, "line": "y" * 120}] * 4)},
         {**_kit([ITEM, ITEM]), "business_ideas": json.dumps(["x" * 100] * 3)},
         {**_kit([ITEM, ITEM]), "key_facts": json.dumps([{"value": "8", "label": "items"}])},
-        {"images": [IMG, IMG2], "images_small": [IMG2, IMG]},
+        {"images": [IMG, IMG2], "image_small": IMG2, "images_small": [IMG2, IMG]},
+        {"image_small": IMG2},  # an old product's: a small image, no list
         {"specs": '{"Screen": "55", "Brand": "LG"}', "spec_order": ["Screen", "Brand"]},
         {"specs": "{}", "spec_order": []},
         {"specs": '{"a": "1"}', "spec_order": None},  # before 0028: no order
-        _kit(VALUED),
+        _kit(VALUED, 100),
         _kit([{**ITEM, "note": "x" * 80}, ITEM]),
-        _kit([{**ITEM, "valueSantim": 1_000_000_000}, {**ITEM, "valueSantim": 5}]),
+        _kit([{**ITEM, "valueSantim": 1_000_000_000}, {**ITEM, "valueSantim": 5}], 1_000_000_005),
+        _kit([ITEM, ITEM], 500),  # no values: the reference price stands alone
     ],
 )
 async def test_accepted(app_engine: AsyncEngine, cols: dict[str, Any]) -> None:
@@ -129,6 +138,8 @@ async def test_accepted(app_engine: AsyncEngine, cols: dict[str, Any]) -> None:
         ({"images_small": ["http://cdn.example.et/a.webp"]}, "products_images_small_valid"),
         ({"images_small": ["https://cdn.example.et/" + "a" * 2048]}, "products_images_small_valid"),
         ({"images_small": [None]}, "products_images_small_valid"),
+        ({"images_small": [IMG]}, "products_images_small_valid"),  # no image_small
+        ({"image_small": IMG2, "images_small": [IMG]}, "products_images_small_valid"),  # another first
         ({"specs": '{"a": "1", "b": "2"}', "spec_order": ["a"]}, "products_spec_order_valid"),
         ({"specs": '{"a": "1", "b": "2"}', "spec_order": ["a", "a"]}, "products_spec_order_valid"),
         ({"specs": '{"a": "1", "b": "2"}', "spec_order": ["a", "c"]}, "products_spec_order_valid"),
@@ -139,13 +150,19 @@ async def test_accepted(app_engine: AsyncEngine, cols: dict[str, Any]) -> None:
         (_kit([{**ITEM, "note": "x" * 81}, ITEM]), "products_items_valid"),
         (_kit([{**ITEM, "note": "two\nlines"}, ITEM]), "products_items_valid"),
         (_kit([{**ITEM, "note": None}, ITEM]), "products_items_valid"),  # a present key holds a value
-        (_kit([{**ITEM, "valueSantim": -1}, {**ITEM, "valueSantim": 1}]), "products_items_valid"),
-        (_kit([{**ITEM, "valueSantim": 1.5}, {**ITEM, "valueSantim": 1}]), "products_items_valid"),
-        (_kit([{**ITEM, "valueSantim": "5"}, {**ITEM, "valueSantim": 1}]), "products_items_valid"),
-        (_kit([{**ITEM, "valueSantim": 10**9 + 1}, {**ITEM, "valueSantim": 1}]), "products_items_valid"),
+        (_kit([{**ITEM, "valueSantim": -1}, {**ITEM, "valueSantim": 1}], 0), "products_items_valid"),
+        (_kit([{**ITEM, "valueSantim": 1.5}, {**ITEM, "valueSantim": 1.5}], 3), "products_items_valid"),
+        (_kit([{**ITEM, "valueSantim": "5"}, {**ITEM, "valueSantim": 1}], 1), "products_items_valid"),
+        (
+            _kit([{**ITEM, "valueSantim": 10**9 + 1}, {**ITEM, "valueSantim": 1}], 10**9 + 2),
+            "products_items_valid",
+        ),
         (_kit([{**ITEM, "imageSmall": 5}, ITEM]), "products_items_valid"),
         (_kit([{**ITEM, "icon": "tv"}, ITEM]), "products_items_valid"),
-        (_kit([{**ITEM, "valueSantim": 5}, ITEM]), "products_item_values_all_or_none"),
+        (_kit([{**ITEM, "valueSantim": 5}, ITEM], 5), "products_item_values_all_or_none"),
+        (_kit(VALUED, 99), "products_item_values_sum"),
+        (_kit(VALUED, 101), "products_item_values_sum"),
+        (_kit(VALUED), "products_item_values_sum"),  # values and no reference price
         (_kit([{**ITEM, "imageSmall": "http://x.example/a.webp"}, ITEM]), "products_item_images_valid"),
         (_kit([{**ITEM, "imageSmall": "https://x.example/a b.webp"}, ITEM]), "products_item_images_valid"),
     ],
@@ -154,6 +171,21 @@ async def test_refused(app_engine: AsyncEngine, cols: dict[str, Any], constraint
     with pytest.raises(IntegrityError, match=constraint) as err:
         await _insert(app_engine, **cols)
     assert sqlstate_of(err.value) == "23514"
+
+
+async def test_the_helpers_live_in_public(migrator_engine: AsyncEngine) -> None:
+    """Security N2: created as `public.…`, whatever the migrator's search path."""
+    async with migrator_engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    "SELECT proname, pronamespace::regnamespace::text FROM pg_proc WHERE proname = ANY(:n) "
+                    "ORDER BY proname"
+                ),
+                {"n": list(HELPERS)},
+            )
+        ).all()
+    assert [tuple(r) for r in rows] == [(name, "public") for name in sorted(HELPERS)]
 
 
 async def test_the_columns_are_commented(migrator_engine: AsyncEngine) -> None:
@@ -237,7 +269,10 @@ def test_existing_rows_read_empty_and_downgrade_refuses_content_then_goes(db_url
     try:
         old = uuid.uuid4()
         _admin(db_urls, _OLD_PRODUCT, {"id": old})
+        filenode = "SELECT pg_relation_filenode('products')"
+        before = _admin(db_urls, filenode)
         command.upgrade(cfg, CONTENT)
+        assert _admin(db_urls, filenode) == before  # concurrency NIT 3: no table rewrite
         rows = _admin(
             db_urls,
             "SELECT description, key_facts, highlights, business_ideas, images_small, spec_order "
@@ -248,7 +283,7 @@ def test_existing_rows_read_empty_and_downgrade_refuses_content_then_goes(db_url
             "UPDATE products SET description = 'About' WHERE id = :i",
             'UPDATE products SET key_facts = \'[{"value": "8", "label": "items"}]\' WHERE id = :i',
             "UPDATE products SET business_ideas = '[\"Charge per hour.\"]' WHERE id = :i",
-            "UPDATE products SET images_small = images WHERE id = :i",
+            "UPDATE products SET images_small = images, image_small = images[1] WHERE id = :i",
             'UPDATE products SET items = \'[{"qty": 1, "name": "TV", "note": "43 inch"}, '
             '{"qty": 2, "name": "Pad"}]\' WHERE id = :i',
         ]
@@ -274,9 +309,7 @@ def test_existing_rows_read_empty_and_downgrade_refuses_content_then_goes(db_url
             "'spec_order')",
         )
         functions = _admin(
-            db_urls,
-            "SELECT proname FROM pg_proc WHERE proname IN "
-            "('all_https_image_urls', 'kit_item_images', 'spec_keys_match')",
+            db_urls, "SELECT proname FROM pg_proc WHERE proname = ANY(:n)", {"n": list(HELPERS)}
         )
         assert (columns, functions) == ([], [])
         with pytest.raises(

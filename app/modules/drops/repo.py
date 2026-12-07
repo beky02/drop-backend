@@ -26,8 +26,9 @@ _COLS: Final = (
     "p.delivery_terms AS p_delivery_terms, p.cost_santim AS p_cost, p.category AS p_category, "
     "p.image_small AS p_image_small, p.image_medium AS p_image_medium, p.kind AS p_kind, p.items AS p_items"
 )
-# B36: the prize content and the key order of `specs`, only on the reads of one drop (the detail, admin create
-# and publish, `GET /drops/{id}/me`): the lists (cards) never send them, so they don't carry them
+# B36: the prize content and the key order of `specs`, only on the reads that send them: the drop detail (by
+# id and by code) and admin create's answer (`content=True`). The lists, `/me`, the share page, publish and
+# the admin rows never send them, so their reads don't carry them (B36 concurrency MINOR 1)
 _ONE_COLS: Final = (
     _COLS + ", p.spec_order AS p_spec_order, p.description AS p_description, p.key_facts AS p_key_facts, "
     "p.highlights AS p_highlights, p.business_ideas AS p_business_ideas, p.images_small AS p_images_small"
@@ -35,12 +36,15 @@ _ONE_COLS: Final = (
 _FROM: Final = " FROM drops d JOIN products p ON p.id = d.product_id "
 _PUBLIC: Final = "d.status <> 'DRAFT' AND cardinality(p.images) > 0"
 
-_GET_PUBLIC: Final = text(f"SELECT {_ONE_COLS}{_FROM}WHERE d.id = :id AND {_PUBLIC}")
+_GET_PUBLIC: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id AND {_PUBLIC}")
+_GET_PUBLIC_DETAIL: Final = text(f"SELECT {_ONE_COLS}{_FROM}WHERE d.id = :id AND {_PUBLIC}")
 # B19a: by the code (`drops_code_uq`); the caller passes the canonical form (`core.drop_codes.parse`)
-_GET_PUBLIC_BY_CODE: Final = text(f"SELECT {_ONE_COLS}{_FROM}WHERE d.code = :code AND {_PUBLIC}")
-_GET_ANY: Final = text(f"SELECT {_ONE_COLS}{_FROM}WHERE d.id = :id")
+_GET_PUBLIC_BY_CODE: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.code = :code AND {_PUBLIC}")
+_GET_PUBLIC_BY_CODE_DETAIL: Final = text(f"SELECT {_ONE_COLS}{_FROM}WHERE d.code = :code AND {_PUBLIC}")
+_GET_ANY: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id")
+_GET_ANY_DETAIL: Final = text(f"SELECT {_ONE_COLS}{_FROM}WHERE d.id = :id")
 # publish: the drop FOR UPDATE (rule 3) and its product FOR SHARE, so the image checked can't vanish mid-tx
-_LOCK_UPDATE: Final = text(f"SELECT {_ONE_COLS}{_FROM}WHERE d.id = :id FOR UPDATE OF d FOR SHARE OF p")
+_LOCK_UPDATE: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id FOR UPDATE OF d FOR SHARE OF p")
 # B33: `kind` (`products.kind`) narrows a page; the order and the keyset are the same, served by
 # `drops_status_start_at_idx` with the product joined by its key (plan D7). Eight fixed statements: order ×
 # cursor × kind.
@@ -125,6 +129,8 @@ _INSERT_PRODUCT: Final = text(
     "CAST(:images_small AS text[]))"
 )
 _PRODUCTS_FROM: Final = " FROM products p "
+# B36 contract-keeper MINOR 2: a replayed answer's key order (products are add-only: it never changes)
+_SPEC_ORDER: Final = text("SELECT spec_order FROM products WHERE id = :id")
 _GET_PRODUCT: Final = text(f"SELECT {_PRODUCT_COLS}{_PRODUCTS_FROM}WHERE p.id = :id")
 _LIST_PRODUCTS: Final = text(
     f"SELECT {_PRODUCT_COLS}{_PRODUCTS_FROM}ORDER BY p.created_at DESC, p.id DESC LIMIT :limit"
@@ -158,16 +164,20 @@ _PUBLISH: Final = text(
 )
 
 
-async def get_public(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
-    return (await conn.execute(_GET_PUBLIC, {"id": drop_id})).first()
+async def get_public(conn: AsyncConnection, drop_id: uuid.UUID, *, content: bool = False) -> Row[Any] | None:
+    """`content`: with the prize content and the key order of `specs` (B36: the drop detail only)."""
+    stmt = _GET_PUBLIC_DETAIL if content else _GET_PUBLIC
+    return (await conn.execute(stmt, {"id": drop_id})).first()
 
 
-async def get_public_by_code(conn: AsyncConnection, code: str) -> Row[Any] | None:
-    return (await conn.execute(_GET_PUBLIC_BY_CODE, {"code": code})).first()
+async def get_public_by_code(conn: AsyncConnection, code: str, *, content: bool = False) -> Row[Any] | None:
+    stmt = _GET_PUBLIC_BY_CODE_DETAIL if content else _GET_PUBLIC_BY_CODE
+    return (await conn.execute(stmt, {"code": code})).first()
 
 
-async def get_any(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
-    return (await conn.execute(_GET_ANY, {"id": drop_id})).first()
+async def get_any(conn: AsyncConnection, drop_id: uuid.UUID, *, content: bool = False) -> Row[Any] | None:
+    stmt = _GET_ANY_DETAIL if content else _GET_ANY
+    return (await conn.execute(stmt, {"id": drop_id})).first()
 
 
 async def lock_for_update(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
@@ -219,6 +229,12 @@ async def insert_product(conn: AsyncConnection, values: dict[str, Any]) -> None:
 
 async def get_product(conn: AsyncConnection, product_id: uuid.UUID) -> Row[Any] | None:
     return (await conn.execute(_GET_PRODUCT, {"id": product_id})).first()
+
+
+async def spec_order(conn: AsyncConnection, product_id: uuid.UUID) -> list[str] | None:
+    """The product's `spec_order`; None when it is NULL (made before 0028) or there is no such product."""
+    order = (await conn.execute(_SPEC_ORDER, {"id": product_id})).scalar_one_or_none()
+    return None if order is None else [str(k) for k in order]
 
 
 async def list_products(conn: AsyncConnection, limit: int) -> list[Row[Any]]:

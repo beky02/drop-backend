@@ -9,10 +9,12 @@ protection is removed, and the only runs are the task's tests plus `make check`.
 - `docs/tasks/B36/spec.md` (scopes 1–11) and drop-frontend's request 027 (`../drop-frontend/docs/contract-requests/027-rich-prize-content.md`,
   status accepted). **No conflict** between them; 027 adds detail the spec leaves open, taken as written:
   - `keyFacts[].value` / `label`, `highlights[].title` / `line` and each `businessIdeas` string have `minLength: 1`.
-  - `KitItem.note` / `valueSantim` / `imageSmall` and the `Product` additions are optional members (not in
-    `required`); the server always sends them (null or `[]`), like `AdminProduct` (D6).
-  - `imagesSmall`'s first entry equals `imageSmall` (027: a statement; the spec: "when both are given"): enforced
-    as a 422 when both are given (D1).
+  - `KitItem.note` / `valueSantim` / `imageSmall` are optional members (not in `required`: `KitItem` is also the
+    input); the server always sends them (null). *After review (contract-keeper NIT 1, B33's precedent):* the five
+    `Product` additions are `required`, as `AdminProduct`'s (D6).
+  - `imagesSmall`'s first entry equals `imageSmall` (027: a statement; the spec: "when both are given"): *after
+    review (contract-keeper MINOR 3)* a non-empty `imagesSmall` needs `imageSmall`, so 027's statement holds for
+    every product (D1).
 - The owner's answers of 7 Dec: one language (no `{en, am}`), B36 before B35, the help card reads
   `config.support.chatUrl` (no code). Out of scope as the spec says: pairs, item icon enum, editing products,
   the reminder bell.
@@ -27,20 +29,25 @@ protection is removed, and the only runs are the task's tests plus `make check`.
 - Scope 8's storage gains `images_small` and `spec_order` (scopes 10, 11), helpers for the CHECKs (no subquery in a
   CHECK), and `products_items_valid` rewritten (0025's jsonpath allows exactly `{qty, name}`).
 - Perf is owed for the `products` migration (`BID_TABLES`) and the registrations read, not only for an index.
-- The content columns go only on the reads of one drop (`repo._ONE_COLS`), not on the lists (cards) or the admin
-  drop list.
+- The content columns go only on the reads that send them (`repo._ONE_COLS`, `content=True`: the drop detail by id
+  and by code, admin create's answer), not on the lists (cards), `/me`, the share page, publish or the admin drop
+  rows (narrowed after review: concurrency MINOR 1).
 - `stored_answer` fills the new members in for an answer stored before 0.13.45 (B33's precedent).
 - `tools/staging_drops.py` inserts products too (defaults suffice: it adds plain test prizes); the TDD's products
   line (§4) gains B36's columns. BACKLOG's TDD §0 "ETB 168" row is left (not in this task's TDD lines; listed in the
   report). The `AdminProductCreate` text `pattern` NIT stays with F11.
-- 027's differences, taken: item `imageSmall` on input is a `ProductImageUrl` (ASCII pattern, 2048, host list);
-  `valueSantim` bounded 0 – 1 000 000 000. Integer-like spec keys reorder in a JavaScript object: a frontend note in
-  the CHANGELOG.
+- 027's differences, taken (every one listed, contract-keeper NIT 7): item `imageSmall` on input is a
+  `ProductImageUrl` (ASCII pattern, 2048, host list); `valueSantim` bounded 0 – 1 000 000 000; `KitItem.note` has
+  `minLength: 1`; `Product.imagesSmall` has `maxItems: 10` (as `images`); `joinedLastHour` is required and counts
+  ACTIVE registrations only (as `registeredCount`); a non-empty `imagesSmall` needs `imageSmall` (D1); the new
+  texts need a letter or a digit, like a name (security M1). Integer-like spec keys reorder in a JavaScript object:
+  a frontend note in the CHANGELOG.
 
 ## 1. Decisions (recommended answers, taken)
 - **D1 `imagesSmall`.** `[]` or exactly `len(images)` entries, each a `ProductImageUrl` under `PRODUCT_IMAGE_HOSTS`;
-  when `imageSmall` is also given, `imagesSmall[0] == imageSmall` (else 422 at `[body, imagesSmall]`). No fill-in
-  of `imageSmall` from it (the server never invents a field).
+  a non-empty list needs `imageSmall` and `imagesSmall[0] == imageSmall` (else 422 at `[body, imagesSmall]`; after
+  review, contract-keeper MINOR 3: first written as "when both are given"). No fill-in of `imageSmall` from it (the
+  server never invents a field). 0028's `products_images_small_valid` holds the same.
 - **D2 `joinedLastHour`.** ACTIVE registrations of the drop with `registered_at` in `(now − 60 min, now]`, `now` the
   read's database clock (`db_now_ms`, the one `joinOpen` uses; read first, then the count, in the same REPEATABLE
   READ snapshot). Explicit `now` makes the edge testable without a timed test (B13a). REFUNDED (cancelled drop) rows
@@ -51,9 +58,10 @@ protection is removed, and the only runs are the task's tests plus `make check`.
   Non-null: exactly the keys of `specs`, each once (CHECK: same count, mutual containment of the key arrays).
   Every read (`GET /drops/{id}`, by code, admin create/list, admin drop detail) emits `specs` in that order.
 - **D4 database CHECKs** mirror the shapes (types, counts, lengths, kind-only fields, no control characters, item
-  keys, all-or-none `valueSantim`, `imagesSmall` length and URL pattern). The **sum** rule is the admin schema's only:
-  jsonpath has no sum and a CHECK can't run a subquery. Text rules (personal data, links) stay the admin schema's,
-  as for every product text (B29).
+  keys, all-or-none `valueSantim`, `imagesSmall` length and URL pattern). The **sum** rule: first the admin schema's
+  only; *after review (contract-keeper NIT 4)* also `products_item_values_sum`, through an IMMUTABLE helper
+  (`kit_item_value_sum`) as the image and spec-key checks do, so a direct insert can't break "Total value". Text
+  rules (personal data, links) stay the admin schema's, as for every product text (B29).
 - **D5 where the fields show.** `Product` (the detail) gains `description`, `keyFacts`, `highlights`,
   `businessIdeas`, `imagesSmall`; `KitItem` gains `note`, `valueSantim`, `imageSmall` everywhere a `KitItem` is sent
   (the list cards' `product.items`, the detail, `AdminProduct`). `DropSummary.product` gains nothing else (027).
@@ -62,7 +70,10 @@ protection is removed, and the only runs are the task's tests plus `make check`.
 - **D7 idempotency.** `hashed_body` leaves the new fields out while at their defaults (null / `[]`, and an item's
   three null keys), so a body sent before 0.13.45 hashes as before and a retry across the deploy still replays
   (B33's rule). The hash sorts keys (`request_hash`), so the same key with the same content in another spec order
-  is the same request (replays the first): content identity, accepted.
+  is the same request (replays the first): content identity, accepted. *After review (contract-keeper MINORs 1,
+  2):* a replay re-reads the product's `spec_order` and serves `specs` in it (the stored jsonb keeps no key order),
+  on `POST /admin/products` and `POST /admin/drops`; a `POST /admin/drops` answer stored before 0.13.45 gains
+  `joinedLastHour` 0.
 - **D8 text rules.** `description`: `public_text` (no personal data, links, control characters) plus at most 3
   `\n` (no `\r`, U+2028/9), ≤ 600. `keyFacts` / `highlights` / `businessIdeas` / item `note`: `public_text` and one
   line. `valueSantim`: 0 – 1 000 000 000 (the product price bound); `referencePriceSantim` null with valued items →

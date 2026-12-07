@@ -21,7 +21,7 @@ from app.modules.auth.interface import CurrentUser, CurrentUserDep, OptionalUser
 from app.modules.drops import service
 from app.modules.drops.schemas import DropDetailOut, DropPageOut, ShareOut, detail_out, summary_out, to_json
 from app.modules.drops.service import DropView
-from app.modules.registrations.interface import counts, joined_last_hour, registered_among
+from app.modules.registrations.interface import counts, detail_counts, registered_among
 from app.modules.users.interface import handles_of, locale_of
 from app.shared.config import settings_of
 from app.shared.db import db_now_ms, engine_of, snapshot
@@ -55,13 +55,11 @@ async def list_drops(
 
 
 async def _detail(conn: AsyncConnection, view: DropView, user: CurrentUser | None) -> JSONResponse:
-    registered = (await counts(conn, [view.id]))[view.id]
+    now = await db_now_ms(conn)  # B20a: `joinOpen` on the database clock; B36: read first, the hour's edge
+    # B36: `registeredCount` and `joinedLastHour` from one statement in this snapshot, so they agree
+    registered, recent = await detail_counts(conn, view.id, now)
     mine = None if user is None else view.id in await registered_among(conn, user.user_id, [view.id])
     winners = await handles_of(conn, [view.winner_user_id])
-    now = await db_now_ms(conn)  # B20a: `joinOpen` on the database clock
-    recent = await joined_last_hour(
-        conn, view.id, now
-    )  # B36: the hour up to that clock, in the same snapshot
     return JSONResponse(
         to_json(detail_out(view, registered, winners, mine, now=now, joined_last_hour=recent))
     )
@@ -76,13 +74,13 @@ async def get_drop_by_code(
     touched (security review N1: no pool connection for junk)."""
     canonical = service.public_code(code)
     async with snapshot(engine_of(request)) as conn:
-        return await _detail(conn, await service.get_public_by_code(conn, canonical), user)
+        return await _detail(conn, await service.get_public_by_code(conn, canonical, content=True), user)
 
 
 @router.get("/drops/{dropId}", response_model=DropDetailOut)
 async def get_drop(request: Request, drop_id: DropIdPath, user: OptionalUserDep) -> JSONResponse:
     async with snapshot(engine_of(request)) as conn:
-        return await _detail(conn, await service.get_public(conn, drop_id), user)
+        return await _detail(conn, await service.get_public(conn, drop_id, content=True), user)
 
 
 @router.get("/drops/{dropId}/share", response_model=ShareOut)

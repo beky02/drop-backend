@@ -84,13 +84,14 @@ _COUNTS: Final = text(
     "SELECT drop_id, count(*) AS n FROM registrations WHERE drop_id = ANY(:ids) AND status = 'ACTIVE' "
     "GROUP BY drop_id"
 )
-# B36: `DropDetail.joinedLastHour`, the ACTIVE joins in `(now - 60 min, now]`, `now` the read's DB clock (the
-# caller's, so the window's edge is the one `joinOpen` read). The primary key's `drop_id` prefix, as
-# `_COUNTS`.
-_JOINED_SINCE: Final = text(
-    "SELECT count(*) FROM registrations WHERE drop_id = :d AND status = 'ACTIVE' "
-    "AND registered_at > CAST(:now AS timestamptz) - interval '60 minutes' "
-    "AND registered_at <= CAST(:now AS timestamptz)"
+# B36: the drop detail's two counts in one statement (one scan, so they always agree: concurrency MINOR 2):
+# `registeredCount`, and `joinedLastHour`, the ACTIVE joins in `(now - 60 min, now]`, `now` the read's DB
+# clock (the caller's, so the window's edge is the one `joinOpen` read). The primary key's `drop_id` prefix,
+# as `_COUNTS`.
+_DETAIL_COUNTS: Final = text(
+    "SELECT count(*) AS n, count(*) FILTER (WHERE registered_at > CAST(:now AS timestamptz) - interval "
+    "'60 minutes' AND registered_at <= CAST(:now AS timestamptz)) AS recent "
+    "FROM registrations WHERE drop_id = :d AND status = 'ACTIVE'"
 )
 _REGISTERED_AMONG: Final = text(
     "SELECT drop_id FROM registrations WHERE user_id = :u AND drop_id = ANY(:ids) AND status = 'ACTIVE'"
@@ -171,8 +172,9 @@ async def counts(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> dict[uuid.
     return {r.drop_id: int(r.n) for r in rows}
 
 
-async def joined_last_hour(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> int:
-    return int((await conn.execute(_JOINED_SINCE, {"d": drop_id, "now": now})).scalar_one())
+async def detail_counts(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> tuple[int, int]:
+    row = (await conn.execute(_DETAIL_COUNTS, {"d": drop_id, "now": now})).one()
+    return int(row.n), int(row.recent)
 
 
 async def registered_among(

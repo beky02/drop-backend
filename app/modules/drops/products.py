@@ -309,6 +309,25 @@ async def create_product(
     return _product(row)
 
 
+async def specs_in_admin_order(conn: AsyncConnection, product: Any) -> Any:
+    """A stored answer's product (an `AdminProduct`, a `DropDetail.product`) with `specs` in the admin's order
+    again (B36 contract-keeper MINOR 2): an idempotency key keeps its answer as jsonb, which keeps no key
+    order. The order is the product's `spec_order`, the one the first answer used (products are add-only);
+    NULL (made before 0028) leaves jsonb's order, as that product was always served. Anything else is
+    returned as it is."""
+    if not isinstance(product, dict) or not isinstance(product.get("specs"), dict):
+        return product
+    try:
+        product_id = uuid.UUID(str(product["id"]))
+    except (KeyError, ValueError):
+        return product
+    order = await repo.spec_order(conn, product_id)
+    specs = product["specs"]
+    if order is None or sorted(order) != sorted(specs):
+        return product
+    return {**product, "specs": {k: specs[k] for k in order}}
+
+
 async def list_products(conn: AsyncConnection) -> list[CatalogueProduct]:
     """The `LIST_LIMIT` newest products, newest first."""
     return [_product(r) for r in await repo.list_products(conn, LIST_LIMIT)]

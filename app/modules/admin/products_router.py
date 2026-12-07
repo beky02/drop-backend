@@ -26,7 +26,7 @@ from fastapi.responses import JSONResponse
 from app.modules.admin.schemas import AdminProductCreateIn, AdminProductOut, product_out
 from app.modules.audit.interface import write as audit_write
 from app.modules.auth.interface import AdminPrincipal, AdminRole, require_admin_roles
-from app.modules.drops.interface import CatalogueProduct, create_product, list_products
+from app.modules.drops.interface import CatalogueProduct, create_product, list_products, specs_in_admin_order
 from app.shared.config import settings_of
 from app.shared.db import engine_of, snapshot, tx
 from app.shared.idempotency import IdempotencyKey, lock_key_nowait, replay, request_hash, store
@@ -118,8 +118,9 @@ async def create(
     async with tx(engine_of(request)) as conn:
         await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
-        if stored is not None:
-            return JSONResponse(stored_answer(stored.body), status_code=stored.status_code)
+        if stored is not None:  # B36: `specs` in the admin's order again (jsonb kept none)
+            answer = await specs_in_admin_order(conn, stored_answer(stored.body))
+            return JSONResponse(answer, status_code=stored.status_code)
         product = await create_product(conn, body.spec(), hosts)
         out = product_out(product)
         await store(conn, admin.admin_id, key, req_hash, 201, out, scope="admin")

@@ -15,6 +15,7 @@ import yaml
 from pydantic import ValidationError
 
 from app.modules.admin.products_router import hashed_body, stored_answer
+from app.modules.admin.router import stored_drop_answer
 from app.modules.admin.schemas import AdminProductCreateIn
 from app.modules.drops import products as p
 from app.modules.drops.products import (
@@ -29,6 +30,7 @@ from app.modules.drops.products import (
     ordered_specs,
 )
 from app.shared.errors import ProblemError
+from app.shared.idempotency import request_hash
 
 CONTRACT = yaml.safe_load((Path(__file__).resolve().parents[2] / "contracts" / "openapi.yaml").read_text())
 SCHEMAS = CONTRACT["components"]["schemas"]
@@ -141,8 +143,12 @@ def test_items_may_be_worth_zero() -> None:
     assert _parse(_kit(items=items)).spec().items[1].value_santim == 0
 
 
-def test_images_small_without_image_small() -> None:
-    assert _parse(_body(imagesSmall=[SMALL, SMALL2])).spec().image_small is None  # never filled in
+def test_images_small_needs_image_small() -> None:
+    """Contract-keeper MINOR 3: the contract's "the first is `imageSmall`" holds for every new product."""
+    assert _locs(_body(imagesSmall=[SMALL, SMALL2])) == [["imagesSmall"]]
+    assert _locs(_body(imagesSmall=[SMALL, SMALL2], imageSmall="http://cdn.example.et/x.webp")) == [
+        ["imageSmall"]
+    ]  # an imageSmall that failed its own check: its 422 is enough
 
 
 # ------------------------------------------------------------------ refused, each naming its field
@@ -176,6 +182,12 @@ def test_images_small_without_image_small() -> None:
         ({"imagesSmall": [SMALL, SMALL2, SMALL]}, ["imagesSmall"]),
         ({"imagesSmall": [SMALL2, SMALL], "imageSmall": SMALL}, ["imagesSmall"]),  # first isn't imageSmall
         ({"imagesSmall": [SMALL, "http://cdn.example.et/x.webp"]}, ["imagesSmall", 1]),
+        # security M1: a letter or a digit, never a blank-looking tile (a Hangul filler, a braille blank)
+        ({"description": "\u3164"}, ["description"]),
+        ({"keyFacts": [{"value": "\u3164", "label": "Screen"}]}, ["keyFacts", 0, "value"]),
+        ({"keyFacts": [{"value": "55", "label": "\u2800"}]}, ["keyFacts", 0, "label"]),
+        ({"highlights": [{"title": "\u2800\u2800", "line": "ok"}]}, ["highlights", 0, "title"]),
+        ({"highlights": [{"title": "ok", "line": "\u3164 \u2800"}]}, ["highlights", 0, "line"]),
     ],
 )
 def test_product_rules(overrides: dict[str, Any], loc: list[str | int]) -> None:
@@ -202,6 +214,8 @@ def test_product_rules(overrides: dict[str, Any], loc: list[str | int]) -> None:
             ["items", 0, "imageSmall"],
         ),
         ({"items": [{**GAME_ZONE[0], "icon": "tv"}, *GAME_ZONE[1:]]}, ["items", 0, "icon"]),
+        ({"businessIdeas": ["\u2800"]}, ["businessIdeas", 0]),  # security M1
+        ({"items": [{**GAME_ZONE[0], "note": "\u3164"}, *GAME_ZONE[1:]]}, ["items", 0, "note"]),
     ],
 )
 def test_kit_rules(overrides: dict[str, Any], loc: list[str | int]) -> None:
@@ -240,6 +254,7 @@ def test_the_new_pictures_obey_the_host_list() -> None:
     spec = _parse(
         _kit(
             items=[*GAME_ZONE[:2], {**GAME_ZONE[2], "imageSmall": "https://evil.example/c.webp"}],
+            imageSmall="https://cdn.example.et/s.webp",
             imagesSmall=["https://cdn.example.et/s.webp", "https://evil.example/s2.webp"],
         )
     ).spec()
@@ -249,7 +264,8 @@ def test_the_new_pictures_obey_the_host_list() -> None:
         ["body", "imagesSmall", 1],
         ["body", "items", 2, "imageSmall"],
     ]
-    check_image_hosts(_parse(_kit(imagesSmall=[SMALL, SMALL2])).spec(), frozenset({"cdn.example.et"}))
+    allowed = _parse(_kit(imageSmall=SMALL, imagesSmall=[SMALL, SMALL2])).spec()
+    check_image_hosts(allowed, frozenset({"cdn.example.et"}))
 
 
 # ------------------------------------------------------------------ the key hash and the stored answer
@@ -264,6 +280,31 @@ def test_old_bodies_hash_as_before() -> None:
     assert kit["items"] == old_kit
     assert hashed_body(_parse(_body(keyFacts=FACTS))) != plain
     assert hashed_body(_parse(_kit()))["items"][2] == GAME_ZONE[2]
+
+
+# 0.13.44's digests of these bodies (main's `hashed_body`, computed on main before the merge): pinned, so a
+# retry across the deploy keeps replaying (contract-keeper NIT 9)
+BEFORE_DIGESTS = {
+    "product": "417216b3f1d534abc56ee43b1492be99678dff7efdc1f29e339df1132fe45d3f",
+    "kit": "aec1e4441d8410669830150dbaec5433b387485ea29420f6dcdc77b96efb4a66",
+}
+
+
+def test_old_bodies_keep_their_digest() -> None:
+    product = _body(images=[IMG], specs={"Screen": "55 inch", "Brand": "LG"})
+    kit = {
+        **{k: v for k, v in product.items() if k not in ("specs", "referencePriceSantim")},
+        "name": "Game zone kit",
+        "category": "GAMING",
+        "kind": "KIT",
+        "items": [{"qty": 2, "name": "TV"}, {"qty": 4, "name": "Pad"}],
+        "images": ["https://cdn.example.et/p/kit.webp"],
+    }
+    digests = {
+        name: request_hash("POST", "/admin/products", hashed_body(_parse(body))).hex()
+        for name, body in (("product", product), ("kit", kit))
+    }
+    assert digests == BEFORE_DIGESTS
 
 
 def test_a_stored_answer_from_before_reads_as_0_13_45() -> None:
@@ -281,6 +322,16 @@ def test_a_stored_answer_from_before_reads_as_0_13_45() -> None:
     assert (older["kind"], older["items"], older["keyFacts"]) == ("PRODUCT", [], [])
     new = {"id": "z", "kind": "PRODUCT", "items": [], "keyFacts": FACTS}
     assert stored_answer(new) == new
+
+
+def test_a_stored_drop_answer_from_before_has_joined_last_hour() -> None:
+    """Contract-keeper MINOR 1: a `POST /admin/drops` answer stored by 0.13.44 replays with `joinedLastHour`
+    (now required): 0, the drop was a DRAFT."""
+    old = {"id": "d", "status": "DRAFT", "registeredCount": 0}
+    assert stored_drop_answer(old) == {**old, "joinedLastHour": 0}
+    new = {**old, "joinedLastHour": 0}
+    assert stored_drop_answer(new) == new
+    assert stored_drop_answer(["not", "a", "dict"]) == ["not", "a", "dict"]
 
 
 # ------------------------------------------------------------------ stored shapes and the key order

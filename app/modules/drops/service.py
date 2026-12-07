@@ -193,7 +193,7 @@ def _json(value: object) -> Any:
 
 def _view(row: Any) -> DropView:
     phases = _json(row.phases)  # parsed once: the clock's phases and the kinds read the same list
-    one = row._mapping  # B36: a read of one drop carries the content and the key order (`repo._ONE_COLS`)
+    one = row._mapping  # B36: the detail's reads carry the content and the key order (`repo._ONE_COLS`)
     has_content = "p_description" in one
     product = ProductView(
         id=row.product_id,
@@ -305,9 +305,10 @@ async def list_public(
     return views, next_cursor
 
 
-async def get_public(conn: AsyncConnection, drop_id: uuid.UUID) -> DropView:
-    """A published drop, or 404 `NOT_FOUND` (missing and DRAFT look the same to users)."""
-    row = await repo.get_public(conn, drop_id)
+async def get_public(conn: AsyncConnection, drop_id: uuid.UUID, *, content: bool = False) -> DropView:
+    """A published drop, or 404 `NOT_FOUND` (missing and DRAFT look the same to users). `content` (B36): with
+    the prize content (`DropView.product.content`) and `specs` in the admin's order, for the drop detail."""
+    row = await repo.get_public(conn, drop_id, content=content)
     if row is None:
         raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
     return _view(row)
@@ -322,10 +323,10 @@ def public_code(raw: str) -> str:
     return code
 
 
-async def get_public_by_code(conn: AsyncConnection, code: str) -> DropView:
+async def get_public_by_code(conn: AsyncConnection, code: str, *, content: bool = False) -> DropView:
     """B19a: the published drop with this canonical code (`public_code`), or 404 `NOT_FOUND`: an unknown code
-    and a DRAFT's look the same."""
-    row = await repo.get_public_by_code(conn, code)
+    and a DRAFT's look the same. `content` as in `get_public`."""
+    row = await repo.get_public_by_code(conn, code, content=content)
     if row is None:
         raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
     return _view(row)
@@ -546,7 +547,7 @@ async def create_draft(conn: AsyncConnection, spec: DraftSpec, now: datetime, *,
         phases=[(p.from_s, p.reset_s, k) for p, k in zip(spec.phases, spec.kinds, strict=True)],
         entry_fee_santim=spec.entry_fee_santim,
     )
-    row = await repo.get_any(conn, drop_id)
+    row = await repo.get_any(conn, drop_id, content=True)  # B36: admin create answers the drop detail
     if row is None:  # pragma: no cover - inserted above in this transaction
         raise RuntimeError("draft vanished")
     return _view(row)

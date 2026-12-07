@@ -332,10 +332,11 @@ def public_text(value: str) -> str:
 
 def shows_a_word(value: str) -> str:
     """B33 security NIT 1: a name (a product's, a kit item's) shows at least one letter or digit, never only
-    blank-looking characters (fillers, braille blanks, marks)."""
+    blank-looking characters (fillers, braille blanks, marks). B36 security M1: the prize content's texts
+    too."""
     shown = unicodedata.normalize("NFKC", value)
     if not any(unicodedata.category(c)[0] in "LN" and c not in _FILLERS for c in shown):
-        raise ValueError("a name needs a letter or a digit")
+        raise ValueError("needs a letter or a digit")
     return value
 
 
@@ -350,9 +351,8 @@ def single_line(value: str) -> str:
 
 PublicText = AfterValidator(public_text)
 SingleLine = AfterValidator(single_line)
-Name = Annotated[
-    str, StringConstraints(min_length=1, max_length=120), PublicText, SingleLine, AfterValidator(shows_a_word)
-]
+ShowsAWord = AfterValidator(shows_a_word)
+Name = Annotated[str, StringConstraints(min_length=1, max_length=120), PublicText, SingleLine, ShowsAWord]
 SpecKey = Annotated[str, StringConstraints(min_length=1, max_length=60), PublicText, SingleLine]
 SpecValue = Annotated[str, StringConstraints(min_length=1, max_length=300), PublicText, SingleLine]
 Line500 = Annotated[str, StringConstraints(min_length=1, max_length=500), PublicText, SingleLine]
@@ -368,20 +368,33 @@ def few_breaks(value: str) -> str:
     return value
 
 
+# B36: the prize content's texts show a letter or a digit (security M1: never a blank-looking tile)
 Description = Annotated[
-    str, StringConstraints(min_length=1, max_length=DESCRIPTION_MAX), PublicText, AfterValidator(few_breaks)
+    str,
+    StringConstraints(min_length=1, max_length=DESCRIPTION_MAX),
+    PublicText,
+    AfterValidator(few_breaks),
+    ShowsAWord,
 ]
 # B36: one-line public texts (a key fact, a highlight, an idea, an item note)
-FactValue = Annotated[str, StringConstraints(min_length=1, max_length=FACT_VALUE_MAX), PublicText, SingleLine]
-FactLabel = Annotated[str, StringConstraints(min_length=1, max_length=FACT_LABEL_MAX), PublicText, SingleLine]
+FactValue = Annotated[
+    str, StringConstraints(min_length=1, max_length=FACT_VALUE_MAX), PublicText, SingleLine, ShowsAWord
+]
+FactLabel = Annotated[
+    str, StringConstraints(min_length=1, max_length=FACT_LABEL_MAX), PublicText, SingleLine, ShowsAWord
+]
 HighlightTitle = Annotated[
-    str, StringConstraints(min_length=1, max_length=HIGHLIGHT_TITLE_MAX), PublicText, SingleLine
+    str, StringConstraints(min_length=1, max_length=HIGHLIGHT_TITLE_MAX), PublicText, SingleLine, ShowsAWord
 ]
 HighlightLine = Annotated[
-    str, StringConstraints(min_length=1, max_length=HIGHLIGHT_LINE_MAX), PublicText, SingleLine
+    str, StringConstraints(min_length=1, max_length=HIGHLIGHT_LINE_MAX), PublicText, SingleLine, ShowsAWord
 ]
-Idea = Annotated[str, StringConstraints(min_length=1, max_length=IDEA_MAX), PublicText, SingleLine]
-Note = Annotated[str, StringConstraints(min_length=1, max_length=NOTE_MAX), PublicText, SingleLine]
+Idea = Annotated[
+    str, StringConstraints(min_length=1, max_length=IDEA_MAX), PublicText, SingleLine, ShowsAWord
+]
+Note = Annotated[
+    str, StringConstraints(min_length=1, max_length=NOTE_MAX), PublicText, SingleLine, ShowsAWord
+]
 Text500 = Annotated[str, StringConstraints(min_length=1, max_length=500), PublicText]
 Text2000 = Annotated[str, StringConstraints(min_length=1, max_length=2000), PublicText]
 ImageUrl = Annotated[str, StringConstraints(max_length=MAX_URL, pattern=IMAGE_URL_PATTERN)]
@@ -465,14 +478,16 @@ class AdminProductCreateIn(ApiInput):
     @field_validator("images_small")
     @classmethod
     def _small_images(cls, small: list[str], info: ValidationInfo) -> list[str]:
-        """B36: none, or one per image in `images`' order; the first is `imageSmall` when that is given."""
+        """B36: none, or one per image in `images`' order, and then the first is `imageSmall`, which must be
+        given (contract-keeper MINOR 3: the contract's "the first is `imageSmall`" holds for every product). A
+        field that failed its own check isn't in `info.data`: its 422 is enough."""
         if not small:
             return small
         images = info.data.get("images")
         if images is not None and len(small) != len(images):
             raise ValueError("imagesSmall has one entry per image in images, or none")
-        if info.data.get("image_small") is not None and small[0] != info.data["image_small"]:
-            raise ValueError("imagesSmall's first entry must equal imageSmall")
+        if "image_small" in info.data and small[0] != info.data["image_small"]:
+            raise ValueError("imagesSmall's first entry must equal imageSmall (send imageSmall too)")
         return small
 
     @field_validator("highlights")

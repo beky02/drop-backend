@@ -6,7 +6,7 @@ only;
 `joinedLastHour` counts the ACTIVE joins of the hour up to the read's database clock, at the window's edges,
 on the shared answer with B31's headers and no joiner's data.
 
-The window's edges are tested on `joined_last_hour` with a fixed `now` (no clock read decides them); the route
+The window's edges are tested on `detail_counts` with a fixed `now` (no clock read decides them); the route
 test puts its joins 10 minutes and 2 hours before the database's clock, far from the edge.
 """
 
@@ -22,7 +22,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from app.modules.registrations.interface import joined_last_hour
+from app.modules.registrations.interface import detail_counts
 from app.shared.db import db_now_ms, snapshot, tx
 from tests._api import ApiRig, start_api, stop_api
 from tests._bidders import make_bidders, register
@@ -203,6 +203,7 @@ async def test_a_product_made_before_0028_reads_empty_in_jsonb_order(rig: ApiRig
         ({**TV, "businessIdeas": IDEAS}, ["body", "businessIdeas"]),
         ({**TV, "imagesSmall": TV["imagesSmall"][:1]}, ["body", "imagesSmall"]),
         ({**TV, "imagesSmall": TV["imagesSmall"][::-1]}, ["body", "imagesSmall"]),
+        ({k: v for k, v in TV.items() if k != "imageSmall"}, ["body", "imagesSmall"]),  # MINOR 3
         ({**TV, "description": "a\nb\nc\nd\ne"}, ["body", "description"]),
         ({**TV, "keyFacts": [*FACTS, FACTS[0]]}, ["body", "keyFacts"]),
         ({**TV, "keyFacts": [{"value": "Call 0911234567", "label": "x"}]}, ["body", "keyFacts", 0, "value"]),
@@ -234,11 +235,13 @@ async def test_new_images_obey_the_host_list(allowlisted: ApiRig) -> None:
     body = {
         **KIT,
         "items": [*GAME_ZONE[:2], {**GAME_ZONE[2], "imageSmall": "https://elsewhere.example/pad.webp"}],
+        "imageSmall": "https://elsewhere.example/kit-160.webp",
         "imagesSmall": ["https://elsewhere.example/kit-160.webp"],
     }
     resp = await rig.client.post("/v1/admin/products", json=body, headers=rig.admin_headers())
     assert (resp.status_code, resp.json()["code"]) == (422, "VALIDATION")
     assert [(e["loc"], e["type"]) for e in resp.json()["errors"]] == [
+        (["body", "imageSmall"], "product.image_host"),
         (["body", "imagesSmall", 0], "product.image_host"),
         (["body", "items", 2, "imageSmall"], "product.image_host"),
     ]
@@ -270,6 +273,25 @@ async def test_audit_counts_only_and_a_retry_replays(rig: ApiRig) -> None:
         assert text_seen.lower() not in flat.lower()  # no text, ever
 
 
+async def test_replays_keep_the_specs_order(rig: ApiRig) -> None:
+    """Contract-keeper MINOR 2: a key's stored answer is jsonb, which keeps no key order; a replay of
+    `POST /admin/products` and of `POST /admin/drops` serves `specs` as the first answer did."""
+    key, drop_key = uuid.uuid4(), uuid.uuid4()
+    first = await rig.client.post("/v1/admin/products", json=TV, headers=rig.admin_headers("OPS", key))
+    again = await rig.client.post("/v1/admin/products", json=TV, headers=rig.admin_headers("OPS", key))
+    assert (first.status_code, again.status_code) == (201, 201)
+    assert list(again.json()["specs"]) == list(first.json()["specs"]) == list(TV_SPECS)
+    assert again.json() == first.json()
+    body = await rig.drop_body(uuid.UUID(first.json()["id"]))
+    made = await rig.client.post("/v1/admin/drops", json=body, headers=rig.admin_headers("OPS", drop_key))
+    replayed = await rig.client.post("/v1/admin/drops", json=body, headers=rig.admin_headers("OPS", drop_key))
+    assert (made.status_code, replayed.status_code) == (201, 201)
+    assert (
+        list(replayed.json()["product"]["specs"]) == list(made.json()["product"]["specs"]) == list(TV_SPECS)
+    )
+    assert replayed.json() == made.json() and replayed.json()["joinedLastHour"] == 0
+
+
 # ------------------------------------------------------------------ joinedLastHour
 async def test_joined_last_hour_window_edges(rig: ApiRig) -> None:
     """`(now - 60 min, now]`, ACTIVE only, this drop only: a fixed `now` a day back (rows sit around it)."""
@@ -295,12 +317,12 @@ async def test_joined_last_hour_window_edges(rig: ApiRig) -> None:
             text("UPDATE registrations SET status = 'REFUNDED' WHERE drop_id = :d AND user_id = :u"),
             {"d": drop, "u": people[5].user_id},
         )
-    async with snapshot(rig.engine) as conn:
-        assert await joined_last_hour(conn, drop, now) == 3  # just in, middle, now
-        assert await joined_last_hour(conn, other, now) == 1
+    async with snapshot(rig.engine) as conn:  # (registeredCount, joinedLastHour): 5 ACTIVE (one refunded)
+        assert await detail_counts(conn, drop, now) == (5, 3)  # just in, middle, now
+        assert await detail_counts(conn, other, now) == (1, 1)
         # now and after now; middle sits on that window's lower edge, so it is out
-        assert await joined_last_hour(conn, drop, now + timedelta(minutes=30)) == 2
-        assert await joined_last_hour(conn, drop, now - timedelta(hours=2)) == 0
+        assert await detail_counts(conn, drop, now + timedelta(minutes=30)) == (5, 2)
+        assert await detail_counts(conn, drop, now - timedelta(hours=2)) == (5, 0)
 
 
 async def test_joined_last_hour_on_the_shared_answer(rig: ApiRig) -> None:

@@ -29,6 +29,7 @@ from app.modules.drops.products import (
     ProductSpec,
     create_product,
     list_products,
+    specs_in_admin_order,
 )
 from app.modules.drops.schemas import (
     DropDetailOut,
@@ -162,6 +163,7 @@ __all__ = [
     "publish",
     "record_bid",
     "running",
+    "specs_in_admin_order",
     "starting_soon",
     "to_json",
 ]

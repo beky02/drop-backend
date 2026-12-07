@@ -14,10 +14,10 @@ Create Date: 2026-12-07
   label}` of 1–12 and 1–28 characters; highlights 0–4 exactly `{title, line}` of 1–40 and 1–120, and `[]` for
   a KIT; business ideas 0–3 strings of 1–100, and `[]` for a PRODUCT. No control or line-break character in
   any of them.
-- **`products.images_small text[] NOT NULL DEFAULT '{}'`**: empty, or exactly as long as `images`, every entry
-  0015's `HTTPS_URL` of at most 2048 characters (`all_https_image_urls`, a helper: a CHECK can't run a
-  subquery). "The first equals `image_small`" is the admin schema's (an old product may have `image_small` and
-  no list).
+- **`products.images_small text[] NOT NULL DEFAULT '{}'`**: empty, or exactly as long as `images` with its
+  first entry `image_small` (contract-keeper MINOR 3: then `image_small` is set), every entry 0015's
+  `HTTPS_URL` of at most 2048 characters (`all_https_image_urls`, a helper: a CHECK can't run a subquery). An
+  old product (`image_small` and no list) passes: the list is empty.
 - **`products.spec_order text[]`** NULL (plan D3): the admin's key order of `specs`, which jsonb doesn't keep
   (it sorts keys by length, then bytes). NULL = a product made before 0028 (served in jsonb's order).
   Otherwise exactly the keys of `specs`, each once (`spec_keys_match`).
@@ -25,8 +25,8 @@ Create Date: 2026-12-07
   control or line-break character), `valueSantim` (a whole number 0–1 000 000 000) and `imageSmall` (a string;
   `kit_item_images` + `all_https_image_urls` hold it to the URL rule). A key that is present holds a value
   (the app leaves an absent one out, never null). `products_item_values_all_or_none`: every item has
-  `valueSantim` or none does. Their sum equal to `reference_price_santim` is the admin schema's (jsonpath has
-  no sum).
+  `valueSantim` or none does. `products_item_values_sum` (contract-keeper NIT 4): when they do, they add up to
+  `reference_price_santim`, which is then set (`kit_item_value_sum`, a helper: jsonpath has no sum).
 - **Between drops**, as 0025 (and for its reasons: every drop read, the gateway's snapshot and lobby,
   `/winners`, results, claims, my drops and the notifier join `products`; an approval's or a publish's drop
   row waits behind the queued lock): `lock_timeout` 2 s; 55006 `object_in_use` while a drop is LIVE or PAUSED,
@@ -38,12 +38,14 @@ Create Date: 2026-12-07
   before B36 runs on 0028 unchanged (it never selects the new columns; its inserts take their defaults, and
   items as it writes them pass the wider CHECK).
 - Grants: table-level on `products` (0001), so the new columns need none. The helpers are IMMUTABLE SQL with a
-  fixed `search_path` (as 0003's `all_http_urls`), executable by PUBLIC (they read only their arguments).
+  fixed `search_path` (as 0003's `all_http_urls`), executable by PUBLIC (they read only their arguments),
+  created and dropped as `public.…` (security N2: never in whatever schema leads the migrator's search path),
+  before the lock (concurrency NIT 1: the lock is held only for the ALTER).
 - **Downgrade** refuses (55006) while a drop is LIVE or PAUSED, and (23514) while any product holds B36
   content (a description, a key fact, a highlight, a business idea, a small-image list, or a kit item with a
   new key): both checked unlocked first, then under the lock. A `spec_order` alone doesn't refuse: dropping it
   loses only the display order, never content. Otherwise it restores 0025's items CHECK and drops the columns
-  and helpers.
+  and helpers. A refused upgrade or downgrade rolls back whole (the helpers too).
 
 Runs as `drop_migrator`; statements one by one (asyncpg prepares each).
 """
@@ -160,7 +162,7 @@ def _array_check(name: str, col: str, most: int, bad: str, *, empty_for: str | N
 
 _HELPERS: Final = (
     rf"""
-    CREATE FUNCTION all_https_image_urls(urls text[]) RETURNS boolean
+    CREATE FUNCTION public.all_https_image_urls(urls text[]) RETURNS boolean
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp
     AS $$ SELECT coalesce(bool_and(u ~ '{HTTPS_URL}' AND length(u) <= {MAX_URL}), true)
           FROM unnest(urls) AS u $$
@@ -168,7 +170,7 @@ _HELPERS: Final = (
     # A kit's item pictures (the elements that are objects with an `imageSmall` string; the items CHECK refuses
     # every other shape). A non-array reads as none (its own CHECK refuses it).
     """
-    CREATE FUNCTION kit_item_images(items jsonb) RETURNS text[]
+    CREATE FUNCTION public.kit_item_images(items jsonb) RETURNS text[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp
     AS $$ SELECT coalesce(array_agg(e ->> 'imageSmall'), '{}')
           FROM jsonb_array_elements(CASE WHEN jsonb_typeof(items) = 'array' THEN items ELSE '[]' END) AS e
@@ -176,7 +178,7 @@ _HELPERS: Final = (
     """,
     # `keys` is exactly the keys of the object `specs`, each once (any order). A non-object never matches.
     """
-    CREATE FUNCTION spec_keys_match(specs jsonb, keys text[]) RETURNS boolean
+    CREATE FUNCTION public.spec_keys_match(specs jsonb, keys text[]) RETURNS boolean
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp
     AS $$ SELECT CASE WHEN jsonb_typeof(specs) IS DISTINCT FROM 'object' THEN false
                       WHEN cardinality(keys) = 0 THEN specs = '{}'::jsonb
@@ -184,6 +186,15 @@ _HELPERS: Final = (
                            AND specs ?& keys
                            AND cardinality(keys) = (SELECT count(*) FROM jsonb_object_keys(specs))
                            AND cardinality(keys) = (SELECT count(DISTINCT k) FROM unnest(keys) AS k) END $$
+    """,
+    # The sum of a kit's item values (the items that are objects with a `valueSantim` number; the items CHECK
+    # holds each to a whole number 0–1e9). NULL when none has one, or for a non-array (its own CHECK refuses it).
+    """
+    CREATE FUNCTION public.kit_item_value_sum(items jsonb) RETURNS numeric
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp
+    AS $$ SELECT sum((e ->> 'valueSantim')::numeric)
+          FROM jsonb_array_elements(CASE WHEN jsonb_typeof(items) = 'array' THEN items ELSE '[]' END) AS e
+          WHERE jsonb_typeof(e) = 'object' AND jsonb_typeof(e -> 'valueSantim') = 'number' $$
     """,
 )
 
@@ -210,8 +221,8 @@ def _prologue(*checks: str) -> tuple[str, ...]:
 
 
 UPGRADE: Final = (
+    *_HELPERS,  # before the lock: it is held for the ALTER only
     *_prologue(_NO_DROP_RUNNING),
-    *_HELPERS,
     # one statement: the columns and every CHECK in one pass over the catalogue
     "ALTER TABLE products ADD COLUMN description text, "
     "ADD COLUMN key_facts jsonb NOT NULL DEFAULT '[]'::jsonb, "
@@ -233,12 +244,15 @@ UPGRADE: Final = (
     "ADD CONSTRAINT products_images_small_valid CHECK ("
     "cardinality(images_small) IN (0, cardinality(images)) "
     "AND (cardinality(images_small) = 0 OR array_ndims(images_small) = 1) "
-    "AND array_position(images_small, NULL) IS NULL AND public.all_https_image_urls(images_small)), "
+    "AND array_position(images_small, NULL) IS NULL AND public.all_https_image_urls(images_small) "
+    "AND (cardinality(images_small) = 0 OR images_small[1] IS NOT DISTINCT FROM image_small)), "
     "ADD CONSTRAINT products_spec_order_valid CHECK (public.spec_keys_match(specs, spec_order)), "
     "DROP CONSTRAINT products_items_valid, "
     + _items_check(_BAD_ITEM)
     + ", ADD CONSTRAINT products_item_values_all_or_none CHECK (jsonb_typeof(items) IS DISTINCT FROM 'array' "
     f"OR NOT (jsonb_path_exists(items, '{_VALUED}') AND jsonb_path_exists(items, '{_UNVALUED}'))), "
+    "ADD CONSTRAINT products_item_values_sum CHECK (public.kit_item_value_sum(items) IS NULL "
+    "OR public.kit_item_value_sum(items) IS NOT DISTINCT FROM reference_price_santim), "
     "ADD CONSTRAINT products_item_images_valid CHECK (public.all_https_image_urls(public.kit_item_images(items)))",
     "COMMENT ON COLUMN products.description IS 'B36: About the prize (up to 3 line breaks)'",
     "COMMENT ON COLUMN products.key_facts IS 'B36: [{value, label}] 0-4, the drop page tiles'",
@@ -264,14 +278,15 @@ _CONTENT_EXISTS: Final = """
 
 DOWNGRADE: Final = (
     *_prologue(_NO_DROP_RUNNING, _CONTENT_EXISTS),
-    "ALTER TABLE products DROP CONSTRAINT products_item_images_valid, "
+    "ALTER TABLE products DROP CONSTRAINT products_item_images_valid, DROP CONSTRAINT products_item_values_sum, "
     "DROP CONSTRAINT products_item_values_all_or_none, DROP CONSTRAINT products_items_valid, "
     + _items_check(_OLD_BAD_ITEM)
     + ", DROP COLUMN spec_order, DROP COLUMN images_small, DROP COLUMN business_ideas, "
     "DROP COLUMN highlights, DROP COLUMN key_facts, DROP COLUMN description",  # their CHECKs go with them
-    "DROP FUNCTION spec_keys_match(jsonb, text[])",
-    "DROP FUNCTION kit_item_images(jsonb)",
-    "DROP FUNCTION all_https_image_urls(text[])",
+    "DROP FUNCTION public.kit_item_value_sum(jsonb)",
+    "DROP FUNCTION public.spec_keys_match(jsonb, text[])",
+    "DROP FUNCTION public.kit_item_images(jsonb)",
+    "DROP FUNCTION public.all_https_image_urls(text[])",
 )
 
 

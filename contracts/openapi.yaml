@@ -2971,9 +2971,11 @@ paths:
         (both kinds), `highlights` (PRODUCT only), `businessIdeas` (KIT only), `imagesSmall`, and on each kit item
         `note`, `valueSantim` and `imageSmall`. Their texts follow the text rules above and fill one line (but the
         description's breaks); every image URL (`imagesSmall`, an item's `imageSmall`) follows the image rules and
-        the host list. Either every kit item has `valueSantim` or none does, and when all do their sum equals
-        `referencePriceSantim` (→ 422 `[body, items]`). `specs` keys are kept in the order sent and served in it.
-        A retry with the same Idempotency-Key returns the stored response.
+        the host list; each of these texts needs a letter or a digit, like a name. A non-empty `imagesSmall` needs
+        `imageSmall`, its first entry. Either every kit item has `valueSantim` or none does, and when all do their
+        sum equals `referencePriceSantim` (→ 422 `[body, items]`). `specs` keys are kept in the order sent and
+        served in it, a retry's answer included. A retry with the same Idempotency-Key returns the stored
+        response.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -4169,7 +4171,8 @@ components:
 
     Product:
       type: object
-      required: [id, name, image, images, category, kind, items, condition, referencePriceSantim]
+      required: [id, name, image, images, category, kind, items, condition, referencePriceSantim, imagesSmall,
+                 description, keyFacts, highlights, businessIdeas]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -4203,8 +4206,8 @@ components:
           items: { type: string, format: uri, pattern: "^https://" }
           description: >-
             Every photo 160 px wide (WebP), for the drop page's thumbnails (B36, 0.13.45). Empty, or exactly as long
-            as `images` and in the same order; its first entry equals `imageSmall`. Empty → the thumbnails use
-            `images` (or show only the first photo small). Always sent.
+            as `images` and in the same order, and then its first entry equals `imageSmall` (which is then sent).
+            Empty → the thumbnails use `images` (or show only the first photo small). Always sent.
         category: { $ref: "#/components/schemas/ProductCategory" }
         specs:
           type: object
@@ -4425,10 +4428,11 @@ components:
               example: 318
               description: >-
                 The drop's registrations whose join time falls in the last 60 minutes by the server's clock (B36,
-                0.13.45; ACTIVE ones, as `registeredCount` counts them). On the shared, token-less answer, so a few
-                seconds stale. While `display.launchMode` is on, hide it below `minPlayersToShow`, like
-                `registeredCount`. No joiner's name, initials or avatar is sent with it. Always sent (0 for a DRAFT on
-                the admin answers).
+                0.13.45; ACTIVE ones, as `registeredCount` counts them, read with it in one go, so it is never more
+                than `registeredCount`). On the shared, token-less answer, so a few seconds stale. While
+                `display.launchMode` is on, hide it when `registeredCount` is below `minPlayersToShow` (the drop's
+                size decides, not this number). No joiner's name, initials or avatar is sent with it. Always sent (0
+                for a DRAFT on the admin answers, and on a replay of a create answered before 0.13.45).
             registrationClosesAt:
               type: string
               format: date-time
@@ -4883,7 +4887,9 @@ components:
         of strings (at most 30 entries). Money is integer santim. The first image is the product's main image
         (`Product.image`); `imageSmall` / `imageMedium` are its 160 px and 720 px WebP sizes, given as URLs (the
         server doesn't resize or check them). A business kit (B33, 0.13.41): `kind` KIT with 2–12 `items`, and
-        `referencePriceSantim` the whole kit's value; a PRODUCT (the default) takes no `items`.
+        `referencePriceSantim` the whole kit's value; a PRODUCT (the default) takes no `items`. The prize content
+        (B36, 0.13.45): `imagesSmall`, `description`, `keyFacts`, `highlights` (PRODUCT only), `businessIdeas` (KIT
+        only), and each kit item's `note`, `valueSantim` and `imageSmall`; every one optional, empty by default.
       required: [name, condition, category, costSantim, images]
       additionalProperties: false
       properties:
@@ -4945,8 +4951,8 @@ components:
           default: []
           items: { $ref: "#/components/schemas/ProductImageUrl" }
           description: >-
-            B36 (0.13.45): every photo 160 px wide (WebP), in `images`' order: none, or exactly as many as `images`;
-            when `imageSmall` is given too, the first equals it (→ 422 `[body, imagesSmall]` otherwise)
+            B36 (0.13.45): every photo 160 px wide (WebP), in `images`' order: none, or exactly as many as `images`,
+            and then `imageSmall` is given and the first equals it (→ 422 `[body, imagesSmall]` otherwise)
         description:
           type: [string, "null"]
           minLength: 1
@@ -5335,7 +5341,8 @@ components:
               type: boolean
               description: >-
                 While true (DROP is new), hide a player count below `minPlayersToShow` (a drop's `registeredCount`,
-                a winner's `registeredCount`, the live room's counts). False by default
+                a winner's `registeredCount`, the live room's counts; a drop's `joinedLastHour` (B36) hides with its
+                `registeredCount`). False by default
             minPlayersToShow:
               type: integer
               minimum: 0
