@@ -21,7 +21,7 @@ from app.modules.auth.interface import CurrentUser, CurrentUserDep, OptionalUser
 from app.modules.drops import service
 from app.modules.drops.schemas import DropDetailOut, DropPageOut, ShareOut, detail_out, summary_out, to_json
 from app.modules.drops.service import DropView
-from app.modules.registrations.interface import counts, registered_among
+from app.modules.registrations.interface import counts, joined_last_hour, registered_among
 from app.modules.users.interface import handles_of, locale_of
 from app.shared.config import settings_of
 from app.shared.db import db_now_ms, engine_of, snapshot
@@ -59,7 +59,12 @@ async def _detail(conn: AsyncConnection, view: DropView, user: CurrentUser | Non
     mine = None if user is None else view.id in await registered_among(conn, user.user_id, [view.id])
     winners = await handles_of(conn, [view.winner_user_id])
     now = await db_now_ms(conn)  # B20a: `joinOpen` on the database clock
-    return JSONResponse(to_json(detail_out(view, registered, winners, mine, now=now)))
+    recent = await joined_last_hour(
+        conn, view.id, now
+    )  # B36: the hour up to that clock, in the same snapshot
+    return JSONResponse(
+        to_json(detail_out(view, registered, winners, mine, now=now, joined_last_hour=recent))
+    )
 
 
 @router.get("/drops/by-code/{code}", response_model=DropDetailOut)

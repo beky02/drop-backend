@@ -558,6 +558,12 @@ async def counts(conn: AsyncConnection, drop_ids: list[uuid.UUID]) -> dict[uuid.
     return {d: found.get(d, 0) for d in drop_ids}
 
 
+async def joined_last_hour(conn: AsyncConnection, drop_id: uuid.UUID, now: datetime) -> int:
+    """B36: the drop's ACTIVE registrations whose `registered_at` is in the 60 minutes up to `now` (the read's
+    database clock, `db_now_ms`): `DropDetail.joinedLastHour`, a bare count (no joiner is named)."""
+    return await repo.joined_last_hour(conn, drop_id, now)
+
+
 async def registered_among(
     conn: AsyncConnection, user_id: uuid.UUID, drop_ids: list[uuid.UUID]
 ) -> set[uuid.UUID]:

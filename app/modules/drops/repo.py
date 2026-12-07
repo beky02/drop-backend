@@ -26,15 +26,21 @@ _COLS: Final = (
     "p.delivery_terms AS p_delivery_terms, p.cost_santim AS p_cost, p.category AS p_category, "
     "p.image_small AS p_image_small, p.image_medium AS p_image_medium, p.kind AS p_kind, p.items AS p_items"
 )
+# B36: the prize content and the key order of `specs`, only on the reads of one drop (the detail, admin create
+# and publish, `GET /drops/{id}/me`): the lists (cards) never send them, so they don't carry them
+_ONE_COLS: Final = (
+    _COLS + ", p.spec_order AS p_spec_order, p.description AS p_description, p.key_facts AS p_key_facts, "
+    "p.highlights AS p_highlights, p.business_ideas AS p_business_ideas, p.images_small AS p_images_small"
+)
 _FROM: Final = " FROM drops d JOIN products p ON p.id = d.product_id "
 _PUBLIC: Final = "d.status <> 'DRAFT' AND cardinality(p.images) > 0"
 
-_GET_PUBLIC: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id AND {_PUBLIC}")
+_GET_PUBLIC: Final = text(f"SELECT {_ONE_COLS}{_FROM}WHERE d.id = :id AND {_PUBLIC}")
 # B19a: by the code (`drops_code_uq`); the caller passes the canonical form (`core.drop_codes.parse`)
-_GET_PUBLIC_BY_CODE: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.code = :code AND {_PUBLIC}")
-_GET_ANY: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id")
+_GET_PUBLIC_BY_CODE: Final = text(f"SELECT {_ONE_COLS}{_FROM}WHERE d.code = :code AND {_PUBLIC}")
+_GET_ANY: Final = text(f"SELECT {_ONE_COLS}{_FROM}WHERE d.id = :id")
 # publish: the drop FOR UPDATE (rule 3) and its product FOR SHARE, so the image checked can't vanish mid-tx
-_LOCK_UPDATE: Final = text(f"SELECT {_COLS}{_FROM}WHERE d.id = :id FOR UPDATE OF d FOR SHARE OF p")
+_LOCK_UPDATE: Final = text(f"SELECT {_ONE_COLS}{_FROM}WHERE d.id = :id FOR UPDATE OF d FOR SHARE OF p")
 # B33: `kind` (`products.kind`) narrows a page; the order and the keyset are the same, served by
 # `drops_status_start_at_idx` with the product joined by its key (plan D7). Eight fixed statements: order ×
 # cursor × kind.
@@ -104,15 +110,19 @@ _PRODUCT_COLS: Final = (
     "p.id, p.name, p.specs, p.condition, p.category, p.cost_santim, p.reference_price_santim, "
     "p.reference_source, p.retailer_reference, p.images, p.image_small, p.image_medium, p.warranty, "
     "p.delivery_terms, p.stock, p.created_at, p.kind, p.items, "
+    "p.spec_order, p.description, p.key_facts, p.highlights, p.business_ideas, p.images_small, "  # B36
     "(SELECT count(*) FROM drops d WHERE d.product_id = p.id) AS drop_count"
 )
 _INSERT_PRODUCT: Final = text(
     "INSERT INTO products (id, name, specs, condition, category, kind, items, cost_santim, "
     "reference_price_santim, reference_evidence, reference_source, retailer_reference, images, image_small, "
-    "image_medium, warranty, delivery_terms, stock) VALUES (:id, :name, CAST(:specs AS jsonb), :condition, "
+    "image_medium, warranty, delivery_terms, stock, spec_order, description, key_facts, highlights, "
+    "business_ideas, images_small) VALUES (:id, :name, CAST(:specs AS jsonb), :condition, "
     ":category, :kind, CAST(:items AS jsonb), :cost, CAST(:reference_price AS bigint), '{}'::jsonb, "
     ":reference_source, :retailer_reference, CAST(:images AS text[]), :image_small, :image_medium, "
-    ":warranty, :delivery_terms, :stock)"
+    ":warranty, :delivery_terms, :stock, CAST(:spec_order AS text[]), :description, "
+    "CAST(:key_facts AS jsonb), CAST(:highlights AS jsonb), CAST(:business_ideas AS jsonb), "
+    "CAST(:images_small AS text[]))"
 )
 _PRODUCTS_FROM: Final = " FROM products p "
 _GET_PRODUCT: Final = text(f"SELECT {_PRODUCT_COLS}{_PRODUCTS_FROM}WHERE p.id = :id")

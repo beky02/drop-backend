@@ -1,6 +1,6 @@
 """Admin bodies: `AdminDropCreate`, the lifecycle command body, `AdminDropRow`, `AdminApproval`
 (openapi 0.5.0); B16a's user search and test credit (0.13.5); B29's catalogue product (0.13.33), B33's kits
-(0.13.41), B34a's polls (0.13.43).
+(0.13.41), B34a's polls (0.13.43), B36's prize content (0.13.45).
 
 Request bodies are exact (`ApiInput`). The ladder and entry fee are only typed here: their ranges are
 guardrails (→ 422 `LADDER_INVALID` + `reason`), checked by `modules/drops` with `core.fees` (plan D2). The
@@ -31,18 +31,37 @@ from app.core.reports import funding_ratio_x10000
 from app.core.schedule import PhaseKind
 from app.modules.approvals.interface import Approval
 from app.modules.drops.interface import (
+    DESCRIPTION_BREAKS_MAX,
+    DESCRIPTION_MAX,
+    FACT_LABEL_MAX,
+    FACT_VALUE_MAX,
+    HIGHLIGHT_LINE_MAX,
+    HIGHLIGHT_TITLE_MAX,
+    HIGHLIGHTS_MAX,
+    IDEA_MAX,
+    IDEAS_MAX,
     IMAGE_URL_PATTERN,
     ITEM_QTY_MAX,
+    KEY_FACTS_MAX,
     KIT_MAX_ITEMS,
     KIT_MIN_ITEMS,
     MAX_URL,
+    NOTE_MAX,
     CatalogueProduct,
     DraftSpec,
     DropView,
+    Highlight,
+    HighlightOut,
+    KeyFact,
+    KeyFactOut,
     KitItem,
+    KitItemOut,
     ProductCategory,
+    ProductContent,
     ProductKind,
     ProductSpec,
+    content_fields,
+    kit_item_out,
 )
 from app.modules.polls.interface import MAX_SPAN as POLL_MAX_SPAN
 from app.modules.polls.interface import Poll, PollSpec, public_poll
@@ -337,6 +356,32 @@ Name = Annotated[
 SpecKey = Annotated[str, StringConstraints(min_length=1, max_length=60), PublicText, SingleLine]
 SpecValue = Annotated[str, StringConstraints(min_length=1, max_length=300), PublicText, SingleLine]
 Line500 = Annotated[str, StringConstraints(min_length=1, max_length=500), PublicText, SingleLine]
+
+
+def few_breaks(value: str) -> str:
+    """B36: a description may break lines with LF only (no CR, U+2028/9), at most `DESCRIPTION_BREAKS_MAX`
+    times; the other control characters are `public_text`'s."""
+    if "\r" in value or any(unicodedata.category(c) in ("Zl", "Zp") for c in value):
+        raise ValueError("line breaks are \\n only")
+    if value.count("\n") > DESCRIPTION_BREAKS_MAX:
+        raise ValueError(f"at most {DESCRIPTION_BREAKS_MAX} line breaks")
+    return value
+
+
+Description = Annotated[
+    str, StringConstraints(min_length=1, max_length=DESCRIPTION_MAX), PublicText, AfterValidator(few_breaks)
+]
+# B36: one-line public texts (a key fact, a highlight, an idea, an item note)
+FactValue = Annotated[str, StringConstraints(min_length=1, max_length=FACT_VALUE_MAX), PublicText, SingleLine]
+FactLabel = Annotated[str, StringConstraints(min_length=1, max_length=FACT_LABEL_MAX), PublicText, SingleLine]
+HighlightTitle = Annotated[
+    str, StringConstraints(min_length=1, max_length=HIGHLIGHT_TITLE_MAX), PublicText, SingleLine
+]
+HighlightLine = Annotated[
+    str, StringConstraints(min_length=1, max_length=HIGHLIGHT_LINE_MAX), PublicText, SingleLine
+]
+Idea = Annotated[str, StringConstraints(min_length=1, max_length=IDEA_MAX), PublicText, SingleLine]
+Note = Annotated[str, StringConstraints(min_length=1, max_length=NOTE_MAX), PublicText, SingleLine]
 Text500 = Annotated[str, StringConstraints(min_length=1, max_length=500), PublicText]
 Text2000 = Annotated[str, StringConstraints(min_length=1, max_length=2000), PublicText]
 ImageUrl = Annotated[str, StringConstraints(max_length=MAX_URL, pattern=IMAGE_URL_PATTERN)]
@@ -344,10 +389,28 @@ Santim0 = Annotated[int, Field(ge=0, le=MAX_SANTIM)]
 
 
 class KitItemIn(ApiInput):
-    """`KitItem` (B33): a whole `qty` 1–99 of a `name` with a product name's rules (`Name`)."""
+    """`KitItem` (B33): a whole `qty` 1–99 of a `name` with a product name's rules (`Name`). B36: an optional
+    `note`, `valueSantim` (the row's total) and `imageSmall` (its host checked by `modules/drops`)."""
 
     qty: int = Field(ge=1, le=ITEM_QTY_MAX)
     name: Name
+    note: Note | None = None
+    value_santim: Santim0 | None = None
+    image_small: ImageUrl | None = None
+
+
+class KeyFactIn(ApiInput):
+    """`KeyFact` (B36)."""
+
+    value: FactValue
+    label: FactLabel
+
+
+class HighlightIn(ApiInput):
+    """`Highlight` (B36)."""
+
+    title: HighlightTitle
+    line: HighlightLine
 
 
 class AdminProductCreateIn(ApiInput):
@@ -358,11 +421,11 @@ class AdminProductCreateIn(ApiInput):
     specs: dict[SpecKey, SpecValue] = Field(default_factory=dict, max_length=MAX_SPECS)
     condition: Literal["NEW", "USED", "REFURBISHED"]
     category: ProductCategory
+    cost_santim: Santim0
+    reference_price_santim: Santim0 | None = None  # B36: before `items`, whose values add up to it
     kind: ProductKind = "PRODUCT"  # before `items`: `_kit_items` reads it
     # `validate_default`: a KIT sent without `items` meets `_kit_items` too
     items: list[KitItemIn] = Field(default_factory=list, max_length=KIT_MAX_ITEMS, validate_default=True)
-    cost_santim: Santim0
-    reference_price_santim: Santim0 | None = None
     reference_source: Line500 | None = None
     retailer_reference: Line500 | None = None
     images: list[ImageUrl] = Field(min_length=1, max_length=10)
@@ -371,18 +434,62 @@ class AdminProductCreateIn(ApiInput):
     warranty: Text500 | None = None
     delivery_terms: Text2000 | None = None
     stock: int = Field(default=1, ge=0, le=1_000_000)
+    # B36 (0.13.45): the prize content. After `kind`, `items`, `images`, `image_small`: the checks read them
+    images_small: list[ImageUrl] = Field(default_factory=list, max_length=10)
+    description: Description | None = None
+    key_facts: list[KeyFactIn] = Field(default_factory=list, max_length=KEY_FACTS_MAX)
+    highlights: list[HighlightIn] = Field(default_factory=list, max_length=HIGHLIGHTS_MAX)
+    business_ideas: list[Idea] = Field(default_factory=list, max_length=IDEAS_MAX)
 
     @field_validator("items")
     @classmethod
     def _kit_items(cls, items: list[KitItemIn], info: ValidationInfo) -> list[KitItemIn]:
         """B33: the count follows `kind` (a `kind` that failed its own check isn't in `info.data`: its 422 is
-        enough)."""
+        enough). B36: every item has `valueSantim` or none does; when all do, they add up to
+        `referencePriceSantim` (a null reference price can't match). A reference price that failed its own
+        check isn't in `info.data`: its 422 is enough."""
         kind = info.data.get("kind")
         if kind == "KIT" and len(items) < KIT_MIN_ITEMS:
             raise ValueError(f"a KIT has {KIT_MIN_ITEMS} to {KIT_MAX_ITEMS} items")
         if kind == "PRODUCT" and items:
             raise ValueError("a PRODUCT has no items: make it a KIT")
+        valued = [i.value_santim for i in items if i.value_santim is not None]
+        if valued and len(valued) < len(items):
+            raise ValueError("give every item a valueSantim, or none")
+        if valued and "reference_price_santim" in info.data:
+            reference = info.data["reference_price_santim"]
+            if reference is None or sum(valued) != reference:
+                raise ValueError("the items' valueSantim must add up to referencePriceSantim")
         return items
+
+    @field_validator("images_small")
+    @classmethod
+    def _small_images(cls, small: list[str], info: ValidationInfo) -> list[str]:
+        """B36: none, or one per image in `images`' order; the first is `imageSmall` when that is given."""
+        if not small:
+            return small
+        images = info.data.get("images")
+        if images is not None and len(small) != len(images):
+            raise ValueError("imagesSmall has one entry per image in images, or none")
+        if info.data.get("image_small") is not None and small[0] != info.data["image_small"]:
+            raise ValueError("imagesSmall's first entry must equal imageSmall")
+        return small
+
+    @field_validator("highlights")
+    @classmethod
+    def _product_highlights(cls, highlights: list[HighlightIn], info: ValidationInfo) -> list[HighlightIn]:
+        """B36: PRODUCT only."""
+        if highlights and info.data.get("kind") == "KIT":
+            raise ValueError("a KIT has no highlights: use keyFacts or businessIdeas")
+        return highlights
+
+    @field_validator("business_ideas")
+    @classmethod
+    def _kit_ideas(cls, ideas: list[str], info: ValidationInfo) -> list[str]:
+        """B36: KIT only."""
+        if ideas and info.data.get("kind") == "PRODUCT":
+            raise ValueError("a PRODUCT has no businessIdeas: make it a KIT")
+        return ideas
 
     def spec(self) -> ProductSpec:
         return ProductSpec(
@@ -391,7 +498,16 @@ class AdminProductCreateIn(ApiInput):
             condition=self.condition,
             category=self.category,
             kind=self.kind,
-            items=tuple(KitItem(qty=i.qty, name=i.name) for i in self.items),
+            items=tuple(
+                KitItem(
+                    qty=i.qty,
+                    name=i.name,
+                    note=i.note,
+                    value_santim=i.value_santim,
+                    image_small=i.image_small,
+                )
+                for i in self.items
+            ),
             cost_santim=self.cost_santim,
             reference_price_santim=self.reference_price_santim,
             reference_source=self.reference_source,
@@ -402,12 +518,14 @@ class AdminProductCreateIn(ApiInput):
             warranty=self.warranty,
             delivery_terms=self.delivery_terms,
             stock=self.stock,
+            content=ProductContent(
+                description=self.description,
+                key_facts=tuple(KeyFact(value=f.value, label=f.label) for f in self.key_facts),
+                highlights=tuple(Highlight(title=h.title, line=h.line) for h in self.highlights),
+                business_ideas=tuple(self.business_ideas),
+                images_small=tuple(self.images_small),
+            ),
         )
-
-
-class AdminKitItemOut(ApiModel):
-    qty: int
-    name: str
 
 
 class AdminProductOut(ApiModel):
@@ -419,7 +537,7 @@ class AdminProductOut(ApiModel):
     condition: str
     category: str
     kind: str
-    items: list[AdminKitItemOut]
+    items: list[KitItemOut]
     cost_santim: int
     reference_price_santim: int | None
     reference_source: str | None
@@ -432,6 +550,12 @@ class AdminProductOut(ApiModel):
     stock: int
     created_at: UtcMs
     drop_count: int
+    # B36 (0.13.45), as `Product`'s
+    images_small: list[str]
+    description: str | None
+    key_facts: list[KeyFactOut]
+    highlights: list[HighlightOut]
+    business_ideas: list[str]
 
 
 def product_out(product: CatalogueProduct) -> dict[str, Any]:
@@ -443,7 +567,7 @@ def product_out(product: CatalogueProduct) -> dict[str, Any]:
         condition=product.condition,
         category=product.category,
         kind=product.kind,
-        items=[AdminKitItemOut(qty=i.qty, name=i.name) for i in product.items],
+        items=[kit_item_out(i) for i in product.items],
         cost_santim=int(product.cost_santim),
         reference_price_santim=None
         if product.reference_price_santim is None
@@ -458,6 +582,7 @@ def product_out(product: CatalogueProduct) -> dict[str, Any]:
         stock=product.stock,
         created_at=product.created_at,
         drop_count=product.drop_count,
+        **content_fields(product.content),
     ).model_dump(mode="json", by_alias=True)
 
 

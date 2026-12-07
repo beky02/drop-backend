@@ -136,7 +136,9 @@ async def create_drop(
             return JSONResponse(stored.body, status_code=stored.status_code)
         now = await db_now_ms(conn)
         view = await create_draft(conn, body.spec(), now, lead_ms=settings_of(request).min_start_lead_ms)
-        out = to_json(detail_out(view, 0, {}, now=now))  # a DRAFT: `joinOpen` false
+        out = to_json(
+            detail_out(view, 0, {}, now=now, joined_last_hour=0)
+        )  # a DRAFT: `joinOpen` false, no joins
         await store(conn, admin.admin_id, key, req_hash, 201, out, scope="admin")
         await audit_write(
             conn,
