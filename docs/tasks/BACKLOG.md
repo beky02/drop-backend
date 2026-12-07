@@ -2008,7 +2008,11 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   Check: `SELECT has_any_column_privilege('drop_readonly', 'idempotency_keys', 'SELECT')` is false; with a poll open,
   vote once with a session (Postman or the app): 201 `{poll, choice}`, then `GET /v1/me` shows `openPollChoice` —
   B34b report §6 — at the next redeploy, before drop-frontend tests F81's vote on staging
-- [ ] **Kit drops on staging, after that redeploy** (drop-frontend's F85 guest hero, the owner's ask via their PM,
+- [x] **Kit drops on staging, after that redeploy** (done 7 Dec 2026, after the owner's redeploy to 0.13.44: /pm
+  through the admin API, a laptop-signed 15-minute OPS token; four kits at 20:00 Addis, DR-2VJQR Game zone 9 Dec,
+  DR-7JAR8 Barber shop 11 Dec, DR-XCNY6 Café 13 Dec, DR-GFW1T Juice bar 15 Dec, Unsplash photos; three plain drops
+  DR-C26EB 8 Dec, DR-CS2X8 10 Dec, DR-HAHXP 12 Dec at 18:00 Addis; DR-XHER9 Galaxy A17 live from 12:24Z with a
+  1-hour first reset; the admin service needed its own redeploy: the first try met its old code) (drop-frontend's F85 guest hero, the owner's ask via their PM,
   6 Dec): staging needs 0025 for kits. /pm makes them through the admin API (`POST /admin/products` kind KIT with
   its items, then `POST /admin/drops`), never a database script. Make 3–4 upcoming kits days apart (GAMING, BARBER,
   CAFE, JUICE), each with its own photo, plus a live drop when the owner looks. Local dev has them since 6 Dec
