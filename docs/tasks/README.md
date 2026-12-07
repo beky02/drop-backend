@@ -30,10 +30,10 @@ redeploy (staging has everything up to B28a, 4 Dec). M1 built: your AfroMessage 
 builds on B26c. M3: B23f (the photo). Before paid production: B20e, P5, KYC.
 
 - **In flight:** none
-- **Next:** [B35](B35/spec.md) — Telegram sign-in, on your go (L, ~5–6 h + gates: split at its plan gate, the account
+- **Next:** [B36](B36/spec.md) — rich prize content for the new drop and kit pages (S–M, ~2–3 h), first by your
+  answer of 7 Dec (relayed by drop-frontend's PM), on your go here. Then [B35](B35/spec.md) — Telegram sign-in, on your go (L, ~5–6 h + gates: split at its plan gate, the account
   and status first, then the bot and webhook; you create the bot before staging).
-- **Then:** [B32](B32/spec.md) on your go (drop-frontend's request 026); [B36](B36/spec.md) — rich prize content for
-  the new drop and kit pages (S–M, from drop-frontend's PM, 7 Dec), on your go; [B21j](B21j/spec.md) after your D1;
+- **Then:** [B32](B32/spec.md) on your go (drop-frontend's request 026); [B21j](B21j/spec.md) after your D1;
   [B12h](B12h/spec.md) after B21j.
 - **Alongside, own session:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks in the invariants
   (S–M): no migration, contract or perf path, no file B35 touches (assumed); its gate runs after B35's.
@@ -41,7 +41,7 @@ builds on B26c. M3: B23f (the photo). Before paid production: B20e, P5, KYC.
   test (it would cover B33's, B34a's and B34b's owed perf too); [B12f](B12f/spec.md) after it; [B12g](B12g/spec.md) —
   the timeout value; [B16f](B16f/spec.md) — until B12a or V14 reads delivery state.
 - **Your asks:** (1) Staging is on 0.13.44 (redeployed 7 Dec); Vercel's DROP_IMAGE_ORIGINS still lacks
-  images.unsplash.com, so the kit photos are blocked in the hosted app. (2) Your go for B35, B32 and B36. (3) B21j's D1. (4) Staging: the
+  images.unsplash.com, so the kit photos are blocked in the hosted app. (2) Your go for B36 (first), B35 and B32. (3) B21j's D1. (4) Staging: the
   gateway's Health Check Path `/livez`?; B25e's deploy steps; the 4 Dec checks. (5) A quiet slot for the owed gates and perf.
 - **Owed before launch:** §3 — demo: the owed gates (B21d…B31a, B25d–e, B26c, B27c, B12c–d, B16g, B28a, B28b, B33,
   B34a, B34b) and perf (B20b…B31a, B25d–e, B28b, B33, B34a and B34b every test), the timed entries (B25, B30, B28b),

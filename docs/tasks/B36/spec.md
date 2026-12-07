@@ -7,7 +7,9 @@ kit, upcoming (signed in)". /pm proposed these shapes to drop-frontend's PM on 7
 `../drop-frontend/docs/contract-requests/027-rich-prize-content.md` (their main `4815213f`, 7 Dec): these shapes,
 unchanged, no limit changes. Match it, and list any difference in `plan.md`. Their F90b fills the blocks after the
 0.13.45 sync.
-Starts on the owner's go. Today's order puts it after B35 unless the owner says otherwise.
+The owner's answers (7 Dec, in drop-frontend's session, relayed by their PM): one language ("One language
+(Recommended)"); B36 before B35 ("B36 prize content first"); the help card's link comes from the owner later
+(`SUPPORT_CHAT_URL`). Starts on the owner's go in this session.
 **Depends on:** B29 (admin product create), B31 (the shared public reads), B33 (kits: `kind`, `items`).
 **Read first:**
 - CLAUDE.md: rules 7 and 11, the architecture boundaries, "Don't edit applied migrations".
