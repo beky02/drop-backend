@@ -68,6 +68,7 @@ from app.modules.drops.interface import (
     lock_for_publish,
     peek_for_command,
     publish,
+    specs_in_admin_order,
     to_json,
 )
 from app.modules.lifecycle.interface import (
@@ -118,6 +119,23 @@ def _created_audit(view: DropView) -> dict[str, Any]:
     }
 
 
+def stored_drop_answer(body: Any) -> Any:
+    """A `POST /admin/drops` replay's body (B36 contract-keeper MINOR 1): one stored before 0.13.45 has no
+    `joinedLastHour`, now required; the drop was a DRAFT then, which no one can join: 0."""
+    if isinstance(body, dict) and "joinedLastHour" not in body:
+        return {**body, "joinedLastHour": 0}
+    return body
+
+
+async def _replayed_drop(conn: AsyncConnection, body: Any) -> Any:
+    """`stored_drop_answer`, with the product's `specs` in the admin's order again (jsonb kept none: B36
+    contract-keeper MINOR 2)."""
+    body = stored_drop_answer(body)
+    if isinstance(body, dict) and "product" in body:
+        body = {**body, "product": await specs_in_admin_order(conn, body["product"])}
+    return body
+
+
 async def _row(conn: AsyncConnection, view: DropView, now: datetime) -> dict[str, Any]:
     stats = (await admin_stats(conn, [view.id]))[view.id]
     pending = (await pending_for_drops(conn, [view.id], now))[view.id]
@@ -133,10 +151,12 @@ async def create_drop(
         await lock_key_nowait(conn, admin.admin_id, key, scope="admin")
         stored = await replay(conn, admin.admin_id, key, req_hash, scope="admin")
         if stored is not None:
-            return JSONResponse(stored.body, status_code=stored.status_code)
+            return JSONResponse(await _replayed_drop(conn, stored.body), status_code=stored.status_code)
         now = await db_now_ms(conn)
         view = await create_draft(conn, body.spec(), now, lead_ms=settings_of(request).min_start_lead_ms)
-        out = to_json(detail_out(view, 0, {}, now=now))  # a DRAFT: `joinOpen` false
+        out = to_json(
+            detail_out(view, 0, {}, now=now, joined_last_hour=0)
+        )  # a DRAFT: `joinOpen` false, no joins
         await store(conn, admin.admin_id, key, req_hash, 201, out, scope="admin")
         await audit_write(
             conn,

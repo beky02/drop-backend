@@ -46,6 +46,8 @@ GAME_ZONE = [
     {"qty": 2, "name": "PS5 console"},
     {"qty": 4, "name": "Controller"},
 ]
+# B36 (0.13.45): every `KitItem` is served with its note, value and picture, null when absent
+SERVED_ZONE = [{**i, "note": None, "valueSantim": None, "imageSmall": None} for i in GAME_ZONE]
 CODE = re.compile(r"^DR-[0-9A-HJKMNP-TV-Z]{5}$")
 
 
@@ -198,12 +200,12 @@ async def test_kit_shows_everywhere(rig: ApiRig) -> None:
     by_code = (await rig.client.get(f"/v1/drops/by-code/{detail['code'].lower()}")).json()
     for body in (detail, by_code):
         product = body["product"]
-        assert (product["kind"], product["items"], product["category"]) == ("KIT", GAME_ZONE, "GAMING")
+        assert (product["kind"], product["items"], product["category"]) == ("KIT", SERVED_ZONE, "GAMING")
         assert product["referencePriceSantim"] == 12_000_000
     listed = (await rig.client.get("/v1/drops", params={"status": "upcoming", "kind": "kit"})).json()
     (item,) = listed["items"]
     assert item["id"] == drop["id"] and listed["nextCursor"] is None
-    assert (item["product"]["kind"], item["product"]["items"]) == ("KIT", GAME_ZONE)
+    assert (item["product"]["kind"], item["product"]["items"]) == ("KIT", SERVED_ZONE)
 
 
 async def test_kit_winner_row_says_kit(rig: ApiRig) -> None:

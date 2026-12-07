@@ -1,6 +1,7 @@
 """Contract schemas `DropSummary`, `DropDetail`, `Product`, `Phase` and the share body (openapi 0.3.0; B19a's
 code and catalogue fields, 0.13.7; B20a's `joinOpen`; B26b's `Phase.kind`, 0.13.28: always sent, null only for
-a drop of 6–8 phases; B33's product `kind` and `items` and the summary's `maxSpendSantim`, 0.13.41).
+a drop of 6–8 phases; B33's product `kind` and `items` and the summary's `maxSpendSantim`, 0.13.41; B36's
+prize content, the kit items' note, value and picture and `DropDetail.joinedLastHour`, 0.13.45).
 
 `to_json` drops the members the contract makes optional and non-nullable when there is no value:
 `isRegistered` (only with a valid token), `product.deliveryTerms`, and (B19a) `product.imageSmall` /
@@ -15,7 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from app.core.schedule import PhaseKind, kind_at
-from app.modules.drops.products import ProductKind
+from app.modules.drops.products import KitItem, ProductContent, ProductKind
 from app.modules.drops.service import DropView
 from app.shared.schemas import ApiModel, UtcMs
 
@@ -23,6 +24,19 @@ from app.shared.schemas import ApiModel, UtcMs
 class KitItemOut(ApiModel):
     qty: int
     name: str
+    note: str | None  # B36 (0.13.45): always sent, null when absent
+    value_santim: int | None
+    image_small: str | None
+
+
+class KeyFactOut(ApiModel):
+    value: str
+    label: str
+
+
+class HighlightOut(ApiModel):
+    title: str
+    line: str
 
 
 class PhaseOut(ApiModel):
@@ -51,6 +65,12 @@ class ProductOut(ProductSummaryOut):
     reference_source: str | None
     retailer_reference: str | None
     delivery_terms: str | None
+    # B36 (0.13.45): always sent (null / [])
+    images_small: list[str]
+    description: str | None
+    key_facts: list[KeyFactOut]
+    highlights: list[HighlightOut]
+    business_ideas: list[str]
 
 
 class DropSummaryOut(ApiModel):
@@ -76,6 +96,7 @@ class DropDetailOut(DropSummaryOut):
     ladder_santim: list[int]
     phases: list[PhaseOut]
     max_duration_s: None  # deprecated, always null (B26c, contract 0.13.36: no hard stop since B26a)
+    joined_last_hour: int  # B36 (0.13.45): ACTIVE registrations of the last 60 min by the DB clock
     registration_closes_at: UtcMs
 
 
@@ -97,9 +118,31 @@ def _image(view: DropView) -> str:
     return view.product.images[0]
 
 
+def kit_item_out(item: KitItem) -> KitItemOut:
+    """`KitItem` (B33; B36: the note, value and picture, null when absent)."""
+    return KitItemOut(
+        qty=item.qty,
+        name=item.name,
+        note=item.note,
+        value_santim=item.value_santim,
+        image_small=item.image_small,
+    )
+
+
+def content_fields(content: ProductContent) -> dict[str, Any]:
+    """B36: `Product`'s (and `AdminProduct`'s) content members."""
+    return {
+        "images_small": list(content.images_small),
+        "description": content.description,
+        "key_facts": [KeyFactOut(value=f.value, label=f.label) for f in content.key_facts],
+        "highlights": [HighlightOut(title=h.title, line=h.line) for h in content.highlights],
+        "business_ideas": list(content.business_ideas),
+    }
+
+
 def _items(view: DropView) -> list[KitItemOut]:
     """B33: a kit's items in order (none for a product)."""
-    return [KitItemOut(qty=i.qty, name=i.name) for i in view.product.items]
+    return [kit_item_out(i) for i in view.product.items]
 
 
 def _summary_fields(
@@ -159,9 +202,13 @@ def detail_out(
     is_registered: bool | None = None,
     *,
     now: datetime,
+    joined_last_hour: int,
 ) -> DropDetailOut:
-    """`now` is the DB clock (`joinOpen`)."""
+    """`now` is the DB clock (`joinOpen`); `joined_last_hour` was counted at it (B36). `view` comes from a
+    read of one drop, which carries the product's content."""
     p = view.product
+    if p.content is None:
+        raise RuntimeError("drop detail from a list read: no product content")
     product = ProductOut(
         id=p.id,
         name=p.name,
@@ -179,6 +226,7 @@ def detail_out(
         reference_source=p.reference_source,
         retailer_reference=p.retailer_reference,
         delivery_terms=p.delivery_terms,
+        **content_fields(p.content),
     )
     return DropDetailOut(
         **_summary_fields(view, registered_count, winner_handles, is_registered, now),
@@ -189,6 +237,7 @@ def detail_out(
             for i, ph in enumerate(view.phases)
         ],
         max_duration_s=None,
+        joined_last_hour=joined_last_hour,
         registration_closes_at=view.start_at,
     )
 

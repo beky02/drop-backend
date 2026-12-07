@@ -71,6 +71,13 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
         # B33 (migration 0025): business kits
         "kind",
         "items",
+        # B36 (migration 0028): the prize content and the key order of `specs`
+        "description",
+        "key_facts",
+        "highlights",
+        "business_ideas",
+        "images_small",
+        "spec_order",
     },
     "drops": {
         "id",

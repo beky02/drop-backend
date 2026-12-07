@@ -1,14 +1,14 @@
 # modules/drops
 
 Owns `drops` and `products`. Public drop list and detail, share links, admin create (guardrails) and publish,
-and the drop locks join/leave take. **Task:** B05, B19a (codes and the catalogue), B16e (one read), B33 (kits, the kind filter, every summary's max spend) · **Status:** done. Import
+and the drop locks join/leave take. **Task:** B05, B19a (codes and the catalogue), B16e (one read), B33 (kits, the kind filter, every summary's max spend), B36 (prize content, `joinedLastHour`, the specs' order) · **Status:** done. Import
 `app.modules.drops.interface` only.
 
 | Route | What |
 |---|---|
 | `GET /drops?status=live\|upcoming\|results&kind=product\|kit&cursor=` | Pages of 20 (keyset on `start_at, id`; opaque cursor tied to the status and, B33, the `kind` when one is given: `k` in the cursor, absent without `kind`, so pre-B33 cursors keep paging). live = LIVE, PAUSED; upcoming = SCHEDULED (soonest first); results = every final status, POSTPONED included since B07 (newest first). B33: `kind` keeps the drops whose product is a PRODUCT or a KIT (eight fixed statements, `repo._LIST`; the same `drops_status_start_at_idx` serves them, `products` joined by its key); without it every drop. Every item carries `maxSpendSantim`. Optional bearer → `isRegistered`; a bad token → 401. |
 | `GET /drops/by-code/{code}` | B19a: as `GET /drops/{dropId}`, found by the drop's code (`core.drop_codes.parse`: any case, with or without `DR-`, O → 0, I/L → 1). A DRAFT's code, an unknown one and anything that isn't a code → 404 (never 422). Declared before every `/drops/{dropId}/…` route: `share` is a code (DR-SHARE). |
-| `GET /drops/{dropId}` | `DropDetail`: product, ladder, phases (B26b: each with its `kind`, `DropView.phase_kinds`; null only for a drop of 6–8 phases made before B26c), `maxDurationS` always null (B26c), `maxSpendSantim` (`core.fees.max_spend`), `registrationOpensAt`, `registrationClosesAt` (= start). DRAFT and unknown → 404. |
+| `GET /drops/{dropId}` | `DropDetail`: product, ladder, phases (B26b: each with its `kind`, `DropView.phase_kinds`; null only for a drop of 6–8 phases made before B26c), `maxDurationS` always null (B26c), `maxSpendSantim` (`core.fees.max_spend`), `registrationOpensAt`, `registrationClosesAt` (= start). B36: the product's content (`description`, `keyFacts`, `highlights`, `businessIdeas`, `imagesSmall`), `specs` in the admin's order, and `joinedLastHour` (`registrations.detail_counts`, one statement with `registeredCount`, at the read's `db_now_ms`, read first). DRAFT and unknown → 404. |
 | `GET /drops/{dropId}/share` | `{url, text}`: `SHARE_URL_TEMPLATE` with the drop's code (`{code}`; a template with `{drop_id}` refuses to start). B23e: the share page, `https://<SHARE_HOST>/d/<code>` (exactly that in staging and production; served by `modules/public_log`, which sends people on to `/drop?code=`); text in the user's locale (am, en; `om` → en for now). The copy is a draft for the M6 review. |
 
 Reads run in a REPEATABLE READ, READ ONLY snapshot, so a page's drops and their counts agree. They never return
@@ -29,6 +29,15 @@ more categories (GAMING, BARBER, CAFE, JUICE, TAILORING: `products.CATEGORIES`, 
 the tests). `DropSummary.maxSpendSantim` (`DropView.max_spend_santim` = `core.fees.max_spend`: the entry fee + the
 ladder, the cap the bid path enforces through `core.fees.next_fee`'s NO_BIDS_LEFT) on every summary, the detail
 included.
+
+**B36 (migration 0028, contract 0.13.45):** products carry their prize content: `description` (≤ 600, up to 3
+line breaks), `key_facts` (0–4 `{value, label}`), `highlights` (0–4 `{title, line}`, PRODUCT only), `business_ideas`
+(0–3, KIT only), `images_small` (none or one per image); kit items may hold `note`, `valueSantim` (all or none,
+adding up to the reference price: the admin schema) and `imageSmall` (stored only when given, `items_json`); and
+`spec_order`, the admin's key order of `specs`, which jsonb doesn't keep (`ordered_specs`; NULL before 0028:
+jsonb's order). The content is read only where it is sent (`repo._ONE_COLS`, `content=True`: the drop detail by
+id and by code, and admin create's answer) into `ProductView.content`; every other read (the lists, `/me`, the
+share page, publish, the admin rows) leaves it out (None). `DropSummary.product.items` carries the items' new members.
 
 **Catalogue (B29, `products.py`):** `create_product` (the image hosts against `PRODUCT_IMAGE_HOSTS` → 422
 `product.image_host`, then the insert, `reference_evidence` `{}`) and `list_products` (the 500 newest, newest first,

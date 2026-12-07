@@ -24,6 +24,7 @@ import json
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
@@ -97,27 +98,76 @@ async def _users(conn: AsyncConnection) -> list[uuid.UUID]:
     return out
 
 
+# B36 (0.13.45): each seed prize's content, so dev shows the drop page's blocks (specs in the admin's order)
+_CONTENT: dict[str, dict[str, Any]] = {
+    "PHONE": {
+        "specs": {"Storage": "128 GB", "Screen": "6.7 inch", "Battery": "5000 mAh", "Camera": "50 MP"},
+        "description": "A big-screen phone for every day.\nTwo-day battery, sharp camera, sealed box.",
+        "key_facts": [
+            {"value": "128 GB", "label": "Storage"},
+            {"value": '6.7"', "label": "Screen"},
+            {"value": "5000", "label": "mAh battery"},
+            {"value": "50 MP", "label": "Main camera"},
+        ],
+        "highlights": [
+            {"title": "All-day battery", "line": "Two days of normal use on one charge."},
+            {"title": "Big screen", "line": "A 6.7 inch display for video and maps."},
+        ],
+    },
+    "TV": {
+        "specs": {"Brand": "Seed", "Screen": "55 inch", "Smart system": "webOS", "Ports": "3 HDMI, 2 USB"},
+        "description": "A 55 inch 4K smart TV for the living room.",
+        "key_facts": [
+            {"value": '55"', "label": "Screen"},
+            {"value": "4K", "label": "HDR picture"},
+            {"value": "Smart", "label": "webOS, Wi-Fi"},
+            {"value": "3 HDMI", "label": "+ 2 USB"},
+        ],
+        "highlights": [
+            {
+                "title": "4K picture",
+                "line": "Four times the detail of Full HD, with HDR for brighter colours.",
+            },
+            {"title": "Smart TV", "line": "Apps and streaming built in, over Wi-Fi."},
+        ],
+    },
+}
+
+
 async def _product(conn: AsyncConnection, name: str, cost: int, category: str) -> uuid.UUID:
-    """B19a: a category and request 012's two sizes (160 px, 720 px) beside the full image."""
+    """B19a: a category and request 012's two sizes (160 px, 720 px) beside the full image. B36: the content
+    (`_CONTENT`), the small image of every photo, and `spec_order` (jsonb keeps no key order)."""
     pid = uuid7()
+    content = _CONTENT[category]
+    images = [f"https://cdn.drop.example/seed/{pid}.webp", f"https://cdn.drop.example/seed/{pid}-2.webp"]
     await conn.execute(
         text(
             "INSERT INTO products (id, name, specs, condition, cost_santim, reference_price_santim, "
             "reference_evidence, retailer_reference, stock, images, warranty, delivery_terms, "
-            "reference_source, category, image_small, image_medium) "
+            "reference_source, category, image_small, image_medium, spec_order, description, key_facts, "
+            "highlights, images_small) "
             "VALUES (:id, :n, CAST(:specs AS jsonb), 'NEW', :c, "
             ":ref, CAST(:ev AS jsonb), 'Seed retailer, Addis', 1, :images, '12 months', "
             "'Free delivery in Addis Ababa; pickup elsewhere', 'Seed: avg of 3 Addis retailers', "
-            ":cat, :small, :medium)"
+            ":cat, :small, :medium, :order, :description, CAST(:facts AS jsonb), CAST(:highlights AS jsonb), "
+            ":images_small)"
         ),
         {
             "id": pid,
             "n": name,
-            "images": [f"https://cdn.drop.example/seed/{pid}.webp"],
+            "images": images,
             "cat": category,
             "small": f"https://cdn.drop.example/seed/{pid}-160.webp",
             "medium": f"https://cdn.drop.example/seed/{pid}-720.webp",
-            "specs": json.dumps({"storage": "128 GB"}),
+            "specs": json.dumps(content["specs"]),
+            "order": list(content["specs"]),
+            "description": content["description"],
+            "facts": json.dumps(content["key_facts"]),
+            "highlights": json.dumps(content["highlights"]),
+            "images_small": [
+                f"https://cdn.drop.example/seed/{pid}-160.webp",
+                f"https://cdn.drop.example/seed/{pid}-2-160.webp",
+            ],
             "c": cost,
             "ref": cost + cost // 5,
             "ev": json.dumps({"quotes": ["seed"]}),

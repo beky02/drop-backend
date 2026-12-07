@@ -107,6 +107,11 @@ async def test_create_201_audited_and_listed(api: ApiRig) -> None:
         "stock": 2,
         "imageCount": 2,
         "itemCount": 0,
+        "keyFactCount": 0,
+        "highlightCount": 0,
+        "businessIdeaCount": 0,
+        "valuedItemCount": 0,
+        "smallImageCount": 0,
     }  # fmt: skip  -- no name, no text (plan §1; B33: the kind and the item count, never an item's name)
     assert (product["kind"], product["items"]) == ("PRODUCT", [])
     listed = await api.client.get(PATH, headers=api.admin_headers("FINANCE"))
@@ -261,6 +266,8 @@ GAME_ZONE = [
     {"qty": 2, "name": "PS5 console"},
     {"qty": 4, "name": "Controller"},
 ]
+# B36 (0.13.45): every `KitItem` is served with its note, value and picture, null when absent
+SERVED_ZONE = [{**i, "note": None, "valueSantim": None, "imageSmall": None} for i in GAME_ZONE]
 
 
 def _kit(**overrides: Any) -> dict[str, Any]:
@@ -283,7 +290,7 @@ async def test_create_kit(api: ApiRig) -> None:
     resp = await _create(api, _kit(), key)
     assert resp.status_code == 201, resp.text
     kit = resp.json()
-    assert (kit["kind"], kit["items"], kit["category"]) == ("KIT", GAME_ZONE, "GAMING")
+    assert (kit["kind"], kit["items"], kit["category"]) == ("KIT", SERVED_ZONE, "GAMING")
     assert kit["referencePriceSantim"] == 12_000_000  # the whole kit's value
     assert (await _create(api, _kit(), key)).json() == kit
     async with snapshot(api.engine) as conn:
@@ -317,10 +324,10 @@ async def test_a_kit_makes_a_drop(api: ApiRig) -> None:
         "/v1/admin/drops", json=await api.drop_body(uuid.UUID(kit["id"])), headers=api.admin_headers()
     )
     assert created.status_code == 201, created.text
-    assert (created.json()["product"]["kind"], created.json()["product"]["items"]) == ("KIT", GAME_ZONE)
+    assert (created.json()["product"]["kind"], created.json()["product"]["items"]) == ("KIT", SERVED_ZONE)
     await api.publish(created.json()["id"])
     public = (await api.client.get(f"/v1/drops/{created.json()['id']}")).json()
-    assert (public["product"]["kind"], public["product"]["items"]) == ("KIT", GAME_ZONE)
+    assert (public["product"]["kind"], public["product"]["items"]) == ("KIT", SERVED_ZONE)
 
 
 async def test_a_replay_stored_before_b33_answers_as_0_13_41(api: ApiRig) -> None:

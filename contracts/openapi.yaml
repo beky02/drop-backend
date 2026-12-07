@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.44
+  version: 0.13.45
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -2953,7 +2953,8 @@ paths:
       summary: Add a product to DROP's catalogue (B29)
       description: >-
         Roles ADMIN, OPS; one admin; audited (`product.created`: the category, kind, condition, cost, reference price,
-        stock, the number of images and the number of kit items; no text, not even the name). The product can then be used by `POST /admin/drops`
+        stock, the number of images and the number of kit items; B36: the numbers of key facts, highlights, business
+        ideas, valued kit items and small images; no text, not even the name). The product can then be used by `POST /admin/drops`
         (`productId`). Products are added, never changed or removed through the API (no rename: a drop's history
         names its product as it was made). Image URLs are https, plain ASCII with a host; where the deployment lists
         image hosts (`PRODUCT_IMAGE_HOSTS`, required in production) every image's host must be one of them, exactly
@@ -2965,8 +2966,16 @@ paths:
         text takes at most 2 combining marks in a row; a product's and a kit item's name needs a letter or a digit
         (never only blank-looking characters). A business kit (B33, 0.13.41) is
         `kind` KIT with 2–12 `items`; a PRODUCT takes none (→ 422, `errors[].loc` `[body, items]`). A kit drop is made
-        and run as any drop (`POST /admin/drops` with the kit's `productId`): one winner gets the whole kit. A retry
-        with the same Idempotency-Key returns the stored response.
+        and run as any drop (`POST /admin/drops` with the kit's `productId`): one winner gets the whole kit.
+        **Prize content (B36, 0.13.45):** `description` (both kinds; up to 3 line breaks, `\n` only), `keyFacts`
+        (both kinds), `highlights` (PRODUCT only), `businessIdeas` (KIT only), `imagesSmall`, and on each kit item
+        `note`, `valueSantim` and `imageSmall`. Their texts follow the text rules above and fill one line (but the
+        description's breaks); every image URL (`imagesSmall`, an item's `imageSmall`) follows the image rules and
+        the host list; each of these texts needs a letter or a digit, like a name. A non-empty `imagesSmall` needs
+        `imageSmall`, its first entry. Either every kit item has `valueSantim` or none does, and when all do their
+        sum equals `referencePriceSantim` (→ 422 `[body, items]`). `specs` keys are kept in the order sent and
+        served in it, a retry's answer included. A retry with the same Idempotency-Key returns the stored
+        response.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
@@ -4162,7 +4171,8 @@ components:
 
     Product:
       type: object
-      required: [id, name, image, images, category, kind, items, condition, referencePriceSantim]
+      required: [id, name, image, images, category, kind, items, condition, referencePriceSantim, imagesSmall,
+                 description, keyFacts, highlights, businessIdeas]
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
@@ -4190,8 +4200,21 @@ components:
           description: >-
             The main image 720 px wide (WebP), for cards and the drop page. Given by DROP's catalogue as an https
             URL; the server doesn't resize or check the size. Absent when the catalogue has none: show `image`.
+        imagesSmall:
+          type: array
+          maxItems: 10
+          items: { type: string, format: uri, pattern: "^https://" }
+          description: >-
+            Every photo 160 px wide (WebP), for the drop page's thumbnails (B36, 0.13.45). Empty, or exactly as long
+            as `images` and in the same order, and then its first entry equals `imageSmall` (which is then sent).
+            Empty → the thumbnails use `images` (or show only the first photo small). Always sent.
         category: { $ref: "#/components/schemas/ProductCategory" }
-        specs: { type: object, additionalProperties: { type: string } }
+        specs:
+          type: object
+          additionalProperties: { type: string }
+          description: >-
+            The specification table. Its keys come in the order the admin gave them (B36, 0.13.45; a product made
+            before 0.13.45 keeps the order it had): show them in the order received.
         condition: { type: string, enum: [NEW, USED, REFURBISHED] }
         warranty: { type: [string, "null"] }
         referencePriceSantim:
@@ -4200,6 +4223,54 @@ components:
         referenceSource: { type: [string, "null"], example: "Avg of 3 Addis retailers, 12 Nov" }
         retailerReference: { type: [string, "null"] }
         deliveryTerms: { type: string }
+        description:
+          type: [string, "null"]
+          maxLength: 600
+          description: >-
+            "About the prize", both kinds (B36, 0.13.45). Plain text, one language like `name`. Line breaks are
+            allowed (`\n` only, at most 3), the only exception to the one-line rule. Show it as text, never as HTML or
+            Markdown, and never make it a link. Always sent (null when the catalogue has none).
+        keyFacts:
+          type: array
+          maxItems: 4
+          items: { $ref: "#/components/schemas/KeyFact" }
+          description: The drop page's key-fact tiles, both kinds, in the admin's order (B36, 0.13.45). Always sent.
+        highlights:
+          type: array
+          maxItems: 4
+          items: { $ref: "#/components/schemas/Highlight" }
+          description: >-
+            PRODUCT only (a KIT's is always empty; B36, 0.13.45), in the admin's order. Always sent.
+        businessIdeas:
+          type: array
+          maxItems: 3
+          items: { type: string, minLength: 1, maxLength: 100, example: Charge per hour or per match. }
+          description: >-
+            KIT only, "Start your business" (a PRODUCT's is always empty; B36, 0.13.45), in the admin's order. One
+            line each, plain text. Always sent.
+
+    KeyFact:
+      type: object
+      description: >-
+        A key-fact tile (B36, 0.13.45), e.g. 55" over Screen. One line each, plain text.
+      required: [value, label]
+      additionalProperties: false
+      properties:
+        value: { type: string, minLength: 1, maxLength: 12, example: "55\"" }
+        label: { type: string, minLength: 1, maxLength: 28, example: Screen }
+
+    Highlight:
+      type: object
+      description: "A product highlight (B36, 0.13.45): a bold title and a line. One line each, plain text."
+      required: [title, line]
+      additionalProperties: false
+      properties:
+        title: { type: string, minLength: 1, maxLength: 40, example: 4K picture }
+        line:
+          type: string
+          minLength: 1
+          maxLength: 120
+          example: "four times the detail of Full HD, with HDR for brighter colours."
 
     ProductCategory:
       type: string
@@ -4232,6 +4303,27 @@ components:
           description: >-
             One line, one language, like a product name. Plain text: show it as text, never as HTML or Markdown, and
             never make it a link
+        note:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 80
+          example: "Disc edition, 1 TB"
+          description: >-
+            The row's second line (B36, 0.13.45), one line, a product name's text rules. Sent as null when absent.
+        valueSantim:
+          type: [integer, "null"]
+          minimum: 0
+          maximum: 1000000000
+          example: 13600000
+          description: >-
+            The row's total value (2 × PS5 = ETB 136,000), not a unit price (B36, 0.13.45). Either every item of a kit
+            has one or none does; when all do, their sum equals the product's `referencePriceSantim` (else a 422 at
+            admin create, `errors[].loc` `[body, items]`), so "Total value" is that sum. Sent as null when absent.
+        imageSmall:
+          oneOf: [{ $ref: "#/components/schemas/ProductImageUrl" }, { type: "null" }]
+          description: >-
+            The row's picture, 160 px (B36, 0.13.45), under the image rules and `PRODUCT_IMAGE_HOSTS` like every
+            product image. Null → the kit's category picture. Sent as null when absent.
 
     DropStatus:
       type: string
@@ -4317,7 +4409,7 @@ components:
       allOf:
         - $ref: "#/components/schemas/DropSummary"
         - type: object
-          required: [product, ladderSantim, phases, maxDurationS, maxSpendSantim, registrationClosesAt]
+          required: [product, ladderSantim, phases, maxDurationS, maxSpendSantim, joinedLastHour, registrationClosesAt]
           properties:
             product: { $ref: "#/components/schemas/Product" }
             ladderSantim: { type: array, items: { type: integer }, minItems: 1, maxItems: 10 }
@@ -4330,6 +4422,17 @@ components:
                 its last phase, whose reset is short, 10 s by default, and each player has at most `maxBids` bids:
                 a bound in bids, not time, which each late joiner raises). Always null (0.13.36).
             maxSpendSantim: { type: integer, minimum: 0, description: "entry + sum(ladder), as `DropSummary.maxSpendSantim`" }
+            joinedLastHour:
+              type: integer
+              minimum: 0
+              example: 318
+              description: >-
+                The drop's registrations whose join time falls in the last 60 minutes by the server's clock (B36,
+                0.13.45; ACTIVE ones, as `registeredCount` counts them, read with it in one go, so it is never more
+                than `registeredCount`). On the shared, token-less answer, so a few seconds stale. While
+                `display.launchMode` is on, hide it when `registeredCount` is below `minPlayersToShow` (the drop's
+                size decides, not this number). No joiner's name, initials or avatar is sent with it. Always sent (0
+                for a DRAFT on the admin answers, and on a replay of a create answered before 0.13.45).
             registrationClosesAt:
               type: string
               format: date-time
@@ -4784,7 +4887,9 @@ components:
         of strings (at most 30 entries). Money is integer santim. The first image is the product's main image
         (`Product.image`); `imageSmall` / `imageMedium` are its 160 px and 720 px WebP sizes, given as URLs (the
         server doesn't resize or check them). A business kit (B33, 0.13.41): `kind` KIT with 2–12 `items`, and
-        `referencePriceSantim` the whole kit's value; a PRODUCT (the default) takes no `items`.
+        `referencePriceSantim` the whole kit's value; a PRODUCT (the default) takes no `items`. The prize content
+        (B36, 0.13.45): `imagesSmall`, `description`, `keyFacts`, `highlights` (PRODUCT only), `businessIdeas` (KIT
+        only), and each kit item's `note`, `valueSantim` and `imageSmall`; every one optional, empty by default.
       required: [name, condition, category, costSantim, images]
       additionalProperties: false
       properties:
@@ -4840,6 +4945,39 @@ components:
         warranty: { type: [string, "null"], minLength: 1, maxLength: 500, default: null }
         deliveryTerms: { type: [string, "null"], minLength: 1, maxLength: 2000, default: null }
         stock: { type: integer, minimum: 0, maximum: 1000000, default: 1 }
+        imagesSmall:
+          type: array
+          maxItems: 10
+          default: []
+          items: { $ref: "#/components/schemas/ProductImageUrl" }
+          description: >-
+            B36 (0.13.45): every photo 160 px wide (WebP), in `images`' order: none, or exactly as many as `images`,
+            and then `imageSmall` is given and the first equals it (→ 422 `[body, imagesSmall]` otherwise)
+        description:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 600
+          default: null
+          description: >-
+            B36 (0.13.45): "About the prize", both kinds; the text rules, with up to 3 line breaks (`\n` only)
+        keyFacts:
+          type: array
+          maxItems: 4
+          default: []
+          items: { $ref: "#/components/schemas/KeyFact" }
+          description: B36 (0.13.45), both kinds; each text one line under the text rules
+        highlights:
+          type: array
+          maxItems: 4
+          default: []
+          items: { $ref: "#/components/schemas/Highlight" }
+          description: B36 (0.13.45), PRODUCT only (→ 422 `[body, highlights]` on a KIT); each text one line
+        businessIdeas:
+          type: array
+          maxItems: 3
+          default: []
+          items: { type: string, minLength: 1, maxLength: 100 }
+          description: B36 (0.13.45), KIT only (→ 422 `[body, businessIdeas]` on a PRODUCT); each one line
 
     ProductImageUrl:
       type: string
@@ -4853,10 +4991,12 @@ components:
 
     AdminProduct:
       type: object
-      description: A catalogue product as admins see it (B29). Every member is sent; null where the catalogue has none.
+      description: >-
+        A catalogue product as admins see it (B29). Every member is sent; null where the catalogue has none. `specs`
+        in the admin's order (B36, 0.13.45).
       required: [id, name, specs, condition, category, kind, items, costSantim, referencePriceSantim, referenceSource,
                  retailerReference, images, imageSmall, imageMedium, warranty, deliveryTerms, stock, createdAt,
-                 dropCount]
+                 dropCount, imagesSmall, description, keyFacts, highlights, businessIdeas]
       additionalProperties: false
       properties:
         id: { type: string, format: uuid }
@@ -4885,6 +5025,11 @@ components:
         stock: { type: integer }
         createdAt: { type: string, format: date-time }
         dropCount: { type: integer, minimum: 0, description: "How many drops use it, DRAFTs included" }
+        imagesSmall: { type: array, items: { type: string, format: uri }, description: "As `Product.imagesSmall` (B36)" }
+        description: { type: [string, "null"], description: "As `Product.description` (B36)" }
+        keyFacts: { type: array, items: { $ref: "#/components/schemas/KeyFact" }, description: "As `Product.keyFacts` (B36)" }
+        highlights: { type: array, items: { $ref: "#/components/schemas/Highlight" }, description: "As `Product.highlights` (B36)" }
+        businessIdeas: { type: array, items: { type: string }, description: "As `Product.businessIdeas` (B36)" }
 
     AdminDropRow:
       type: object
@@ -5196,7 +5341,8 @@ components:
               type: boolean
               description: >-
                 While true (DROP is new), hide a player count below `minPlayersToShow` (a drop's `registeredCount`,
-                a winner's `registeredCount`, the live room's counts). False by default
+                a winner's `registeredCount`, the live room's counts; a drop's `joinedLastHour` (B36) hides with its
+                `registeredCount`). False by default
             minPlayersToShow:
               type: integer
               minimum: 0

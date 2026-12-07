@@ -31,6 +31,8 @@ GAME_ZONE = [
     {"qty": 2, "name": "PS5 console"},
     {"qty": 4, "name": "Controller"},
 ]
+# B36 (0.13.45): every `KitItem` is served with its note, value and picture, null when absent
+SERVED_ZONE = [{**i, "note": None, "valueSantim": None, "imageSmall": None} for i in GAME_ZONE]
 KIT = {
     "name": "Game zone kit",
     "condition": "NEW",
@@ -57,7 +59,7 @@ async def test_b33_bodies_match_contract(rig: ApiRig, contract: dict[str, Any]) 
     made = await c.post("/v1/admin/products", json=KIT, headers=admin())
     check(contract, "POST", "/admin/products", made, seen)
     kit = made.json()
-    assert (kit["kind"], kit["items"]) == ("KIT", GAME_ZONE)
+    assert (kit["kind"], kit["items"]) == ("KIT", SERVED_ZONE)
     one = await c.post("/v1/admin/products", json={**KIT, "items": GAME_ZONE[:1]}, headers=admin())
     check(contract, "POST", "/admin/products", one, seen)
     check(contract, "GET", "/admin/products", await c.get("/v1/admin/products", headers=admin()), seen)

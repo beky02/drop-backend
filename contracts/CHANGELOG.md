@@ -1,5 +1,65 @@
 # Contract changelog
 
+## 0.13.45 — 2026-12-07
+Patch bump (after B34b's 0.13.44). B36 (7 Dec 2026; drop-frontend's request 027, the shapes agreed with their PM, the
+owner's answers of 7 Dec: one language, B36 before B35): **rich prize content for the new drop and business-kit pages.**
+Additive and optional on input; every new response member is always sent (null or `[]`). No money moves, no flag, no WS
+event, no `ErrorCode`, no golden. Migration 0028 (no client change; between drops). F90b fills the hidden blocks after
+this sync.
+- **`Product`** (the drop page: `GET /drops/{dropId}`, `GET /drops/by-code/{code}`, admin create's answer) gains,
+  each required (always sent):
+  - `description` (string | null, ≤ 600): "About the prize", both kinds. Plain text, one language; up to 3 line breaks
+    (`\n` only), the only exception to the one-line rule. Show it as text, never as HTML or Markdown.
+  - `keyFacts` (0–4 `KeyFact {value ≤ 12, label ≤ 28}`): the four big tiles, both kinds, in the admin's order.
+  - `highlights` (0–4 `Highlight {title ≤ 40, line ≤ 120}`): PRODUCT only (a KIT's is `[]`).
+  - `businessIdeas` (0–3 strings ≤ 100): KIT only, "Start your business" (a PRODUCT's is `[]`).
+  - `imagesSmall` (https URLs): every photo 160 px, empty or exactly as long as `images`, in its order, and then its
+    first entry is `imageSmall` (sent too). For the gallery's thumbnails; empty → use `images` (or show only the first
+    photo small).
+  - `specs`: **keys now come in the order the admin gave them** (Postgres reordered them before). A product made before
+    0.13.45 keeps the order it had. Render in the order received. Frontend note: a JavaScript object puts integer-like
+    keys ("2", "2024") first whatever their order in the JSON; spec keys are words today.
+- **`KitItem`** gains `note` (string | null, ≤ 80: the row's second line), `valueSantim` (integer | null, 0 – 10 M ETB:
+  the row's **total**, not a unit price: 2 × PS5 = 13600000) and `imageSmall` (https | null: the row's picture; null →
+  the kit's category picture). One schema, so the list cards' `product.items`, the drop page and `AdminProduct` all
+  carry them. Either every item of a kit has `valueSantim` or none does; when all do, they add up to the product's
+  `referencePriceSantim`, so the page's "Total value" is that sum.
+- **`DropDetail.joinedLastHour`** (required integer ≥ 0): the drop's ACTIVE registrations whose join time is in the
+  last 60 minutes by the server's clock ("318 joined in the last hour"). On the shared, token-less, B31-cached answer
+  (a few seconds stale), read with `registeredCount` in one go (never more than it). While `display.launchMode` is on,
+  hide it when `registeredCount` is below `minPlayersToShow` (`display.launchMode`'s text now lists it).
+  **No joiners' initials or avatars** are sent (they would come from other players' handles on a shared answer, which
+  nothing opts players into: rule 11, B31's reasoning); the board's avatars are dropped. 0 on the admin answers (a
+  DRAFT).
+- **`POST /admin/products`** (`AdminProductCreate`) takes `description`, `keyFacts`, `highlights`, `businessIdeas`,
+  `imagesSmall`, and on each kit item `note`, `valueSantim`, `imageSmall`. Every text follows the existing text rules
+  (no phone numbers, long digit runs, emails, links, contact handles or control characters; one line, but the
+  description's breaks) and, like a name, needs a letter or a digit (never only blank-looking characters); every image
+  URL is a `ProductImageUrl` under `PRODUCT_IMAGE_HOSTS`. 422 `VALIDATION` with
+  `errors[].loc` naming the field: over a length or a count; highlights on a KIT (`[body, highlights]`); business ideas
+  on a PRODUCT (`[body, businessIdeas]`); some items valued and others not, or values not adding up to
+  `referencePriceSantim` (a null one included) (`[body, items]`); `imagesSmall` of another length than `images`, or a
+  non-empty one without `imageSmall` or whose first entry isn't it (`[body, imagesSmall]`); an image host the deployment
+  doesn't list (`product.image_host`). Products stay add-only (no edit). `POST /admin/drops` takes nothing new.
+  The audit row adds counts only (key facts, highlights, business ideas, valued items, small images), no text.
+  `AdminProductCreate` declares `referencePriceSantim` before `items` in the server's model (the sum check reads it);
+  the contract's property order is unchanged.
+- **`AdminProduct`** gains the five `Product` members, required (every member is sent), and `specs` in the admin's
+  order.
+- **Idempotency:** a body without the new members hashes as before 0.13.45, so a retry across the deploy replays; a
+  stored `POST /admin/products` answer from before reads with the new members empty, and a stored `POST /admin/drops`
+  answer from before gains `joinedLastHour` 0 (a DRAFT). A replay of either serves `specs` in the admin's order, as the
+  first answer did (the stored copy keeps no key order; the server reorders it). The same key with the same content in
+  another spec order is the same request (the first answer replays).
+- **For drop-frontend at sync:** (a) `KitItem` and `AdminProduct` are `additionalProperties: false`, and from this
+  deploy every kit item (`GET /drops` cards, the drop page, admin) carries the three new members, null on existing
+  kits: a validator built from 0.13.44 would refuse them (nothing validates live answers today; the mocks need them).
+  (b) `DropDetail.joinedLastHour` and `Product`'s five new members are required: every mock `DropDetail` needs them.
+  Staging runs 0.13.44 until this deploys, and TypeScript won't guard a missing member, so ship F90b once staging
+  answers 0.13.45 (or treat the members as possibly absent until then).
+- **Frontend (F90b):** fill "About the prize", the key facts, highlights, the kit rows' note, value and picture and
+  "Total value", "Start your business" and "N joined in the last hour"; hide each while empty (never a placeholder).
+
 ## 0.13.44 — 2026-12-05
 Patch bump (after B34a's 0.13.43). B34b (5 Dec 2026; the second half of B34, the owner's "lets have the vote"; the
 shapes drop-frontend's PM confirmed at B34a's plan gate, unchanged): **the vote, and your own choice on `GET /me`.**

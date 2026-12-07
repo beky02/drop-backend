@@ -679,6 +679,16 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   (template unchanged since); `app/core/polls.py` 100 %; contract drift OK; `make golden` no diff; bandit clean.
   Merged `2c9ed5b`; `make gate` and `make perf AB=main` owed (§3). No BLOCKER, MAJOR or MINOR open. Left: security
   NIT 3 (§4 B12b), security NITs 4 and 5, contract-keeper's `PollIdPath` NIT (§4 No task yet)
+- [ ] **B36** — reviews on `f0ab1a1` (`c4d41fa` before the rebase onto main `bb6aafd`): contract-keeper 0 BLOCKER,
+  0 MAJOR, 4 MINOR, 9 NIT; security-privacy 0, 0, 1 MINOR, 3 NIT; concurrency-clock 0, 0, 2 MINOR, 3 NIT;
+  ledger-money not on the panel (no money moves). Fixes `0a6e1e0` (every MINOR; security N2, N3; concurrency NITs 1,
+  3; contract NITs 1–4, 6, 7, 9), **not re-read by a reviewer**. Runs on battery (25 %, load 1.6–4.7: no timing
+  claim): the task's related slow tests on `0a6e1e0` 754 passed (every B36 file; the contract response tests of B05,
+  B19a, B29, B31, B33; the admin and drops API suites; migrations, db roles, invariants, B31's shared reads, join,
+  share page, render predeploy); `make check` on `0a6e1e0` 5,427 passed, 1 skipped; mypy strict clean on the 22
+  changed files; contract drift OK. On `task/B36`, not merged; `make gate`, `make perf AB=main` and the full
+  `make verify` owed (§3). No BLOCKER or MAJOR open. Left: security N1, contract NITs 5 and 8 (§4 No task yet),
+  concurrency NIT 2 (§3's B36 perf row)
 ## 2. Waiting on someone outside this repo
 
 - [ ] The owner's admin UI design (3 Dec 2026, to drop-frontend: "do not worry about the admin for now, i will
@@ -1199,6 +1209,16 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   another poll); 410 → hide that poll's section at once (final). **Types and marks:** the path, `PollChoice`,
   `Me.openPollChoice`; marks unchanged. **Deploy:** the vote answers on staging only after the owner's redeploy with
   0026, 0027 and this server. /pm tells their PM at the merge — CHANGELOG 0.13.44, B34b report §1, §4 — F81 can build
+- [ ] drop-frontend syncs contract 0.13.45 (B36, on `task/B36` until the owner's merge; after B34b's 0.13.44; a patch,
+  additive; answers their request 027, the shapes unchanged, the differences in B36 report §4). **Mini-app (F90b):**
+  "About the prize", the key facts, highlights (PRODUCT), the kit rows' note, value and picture and "Total value",
+  "Start your business" (KIT), "N joined in the last hour" (hidden under launch mode below `minPlayersToShow`),
+  `imagesSmall` for the thumbnails, `specs` in the order received; hide each block while empty. **Not types-only:**
+  `KitItem` and `AdminProduct` are `additionalProperties: false` and gain members (every kit item mock, the list
+  cards' too); `DropDetail.joinedLastHour` and `Product`'s five new members are required (every mock `DropDetail`).
+  **Admin (V14):** `AdminProductCreate`'s new members and their 422s. **Deploy:** ship F90b only once staging answers
+  0.13.45 (the owner's redeploy with 0028, §3); their 027 → `in-contract` at the merge. /pm tells their PM at the
+  merge — CHANGELOG 0.13.45, B36 report §1, §4, §6 — blocks F90b
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -2008,6 +2028,25 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   Check: `SELECT has_any_column_privilege('drop_readonly', 'idempotency_keys', 'SELECT')` is false; with a poll open,
   vote once with a session (Postman or the app): 201 `{poll, choice}`, then `GET /v1/me` shows `openPollChoice` —
   B34b report §6 — at the next redeploy, before drop-frontend tests F81's vote on staging
+- [ ] **B36** (on `task/B36`, not merged): `make gate` owed at the owner's word (27 Nov 2026). Its dry run picks
+  nearly every slow test (`products` is named by many tests) and every perf test (B13d: 0028 is on `products`, in
+  `BID_TABLES`). Ran instead: §1's B36 row. Command after the merge: `make gate DIFF=<merge>^1..<merge>`, AC power,
+  `make dev` stopped, alone. B36's tests also run in the owed full `make verify` (B18's row, the owner's word) — B36
+  report §3, §6 — before the demo
+- [ ] **B36**: `make perf AB=main` **required, owed**, every perf test: 0028 is on `products` (`BID_TABLES`, B13d), and
+  `GET /drops/{id}` now reads `registeredCount` and `joinedLastHour` in one statement (`registrations.detail_counts`)
+  instead of `counts`. With it, give the perf tests' products B36 content (assumed `tests/_drops.py`'s
+  `insert_product`) so the timed reads carry the new columns — B36 concurrency-clock NIT 2 (left). Command on main
+  after the merge: `make perf AB=<merge>^1`, AC power, `make dev` stopped, alone, after the gate — B36 report §3, §6 —
+  before the demo
+- [ ] **B36 at its staging deploy** (0.13.45, migration 0028): migrate first, between drops (0028 refuses with 55006
+  while a drop is LIVE or PAUSED; `lock_timeout` 2 s; staging's drops run in the evenings, Addis, 8–15 Dec), then the
+  code. To undo: the code first, then the downgrade (it refuses with 23514 while any product holds B36 content).
+  Then /pm adds the staging products with the new fields through `POST /admin/products` and their drops through
+  `POST /admin/drops` (the four kits and the plain prizes, sample text from the owner's boards), never a database
+  script; products are add-only, so the content shows only on drops of the new products. Check: `GET /v1/drops/{id}`
+  carries `joinedLastHour` and the five `Product` members — B36 report §6 — at the next redeploy, before drop-frontend
+  ships F90b
 - [ ] **Replace the placeholder support Telegram link before real users** (the owner, 7 Dec 2026, via drop-frontend's
   PM: "use dummy support telegram link for now"): `render.yaml` sets `SUPPORT_CHAT_URL` to
   `https://t.me/drop_support_placeholder`, which nobody at DROP owns (anyone could claim the handle and receive
@@ -2827,6 +2866,18 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   the catalogue passes a few thousand products
 - [ ] `AdminProductCreate`'s text fields carry no `pattern` in the contract (the one-line and no-link rules live
   in the server only) — B29 contract-keeper NIT 3 (left) — with V14's console (F11)
+- [ ] A phone number split across two product text fields (e.g. a key fact's value and its label) passes each
+  field's digit-run rule, which reads one field at a time. True of every product text since B29: a
+  catalogue-wide rule (the product's texts read together) for one future task in `app/modules/admin/schemas.py` —
+  B36 security-privacy N1 (left), report §5 — the next task that changes the product text rules, before launch
+  (assumed)
+- [ ] The `GET /drops` cards' `product.items` carry B36's kit item members (`note`, `valueSantim`, `imageSmall`):
+  one `KitItem` schema, plan D5's deliberate choice. A smaller `KitItemSummary` on the cards is a later contract
+  change — B36 contract-keeper NIT 5 (left), report §5 — if the list's size matters (a load run, drop-frontend's ask)
+- [ ] The seed (`tools/seed.py`) has no kit product or kit drop, so `make dev` shows the product page's B36 blocks
+  (phone, TV) but no kit page with notes, values or business ideas. Adding one changes the seed summary and the tests
+  that read it (`test_b27b_dev_data`, assumed) — B36 contract-keeper NIT 8 (left), report §4 — the next task that
+  changes `tools/seed.py` (§3's kit drops row names a reusable seed option as its own task)
 - [ ] The ingress rig's admin allowlist refuses the test process on this Mac (found in B28b, 5 Dec 2026; predates it):
   `tests/ingress/test_ingress.py::test_admin_ingress_serves_admin_only` and `test_admin_body_limit`'s "fits" line get
   nginx's 403 `FORBIDDEN` from the admin listener, with main's template as well as B28b's (conftest writes

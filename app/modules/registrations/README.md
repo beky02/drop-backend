@@ -78,8 +78,9 @@ audit lock would serialise joins, and the ledger entry plus the registration are
 (0003 `registrations_write_guard`) makes the entry fee link write-once and refuses a link to anyone else's
 debit.
 
-`interface`: `counts`, `registered_among`, `admin_stats` (ACTIVE count and entry + bid fees per drop) and
-`entry_key`.
+`interface`: `counts`, `registered_among`, `admin_stats` (ACTIVE count and entry + bid fees per drop),
+`entry_key`, and `detail_counts` (B36: the drop detail's ACTIVE count and `joinedLastHour`, the joins in the 60
+minutes up to the caller's `db_now_ms`, from one statement).
 
 **Bids** (B06, called by `modules/bids`):
 - `lock_for_bid(conn, drop_id, user_id) -> (MemberForBid, clock)`: the registration `FOR UPDATE` and the DB

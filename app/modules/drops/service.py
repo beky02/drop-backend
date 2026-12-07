@@ -50,7 +50,14 @@ from app.core.schedule import (
     validate_stored_kinds,
 )
 from app.modules.drops import repo
-from app.modules.drops.products import KitItem, ProductKind, kit_items
+from app.modules.drops.products import (
+    KitItem,
+    ProductContent,
+    ProductKind,
+    content_of,
+    kit_items,
+    ordered_specs,
+)
 from app.shared.errors import ErrorCode, ProblemError
 from app.shared.ids import uuid7
 from app.shared.outbox import DROPS_TOPIC, enqueue
@@ -90,6 +97,8 @@ class ProductView:
     image_medium: str | None
     kind: ProductKind  # B33 (0025): a KIT has 2–12 `items`, a PRODUCT none
     items: tuple[KitItem, ...]
+    # B36 (0028): read only with one drop (`repo._ONE_COLS`); None from a list, which never sends it
+    content: ProductContent | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,12 +193,13 @@ def _json(value: object) -> Any:
 
 def _view(row: Any) -> DropView:
     phases = _json(row.phases)  # parsed once: the clock's phases and the kinds read the same list
-    specs = _json(row.p_specs)
+    one = row._mapping  # B36: the detail's reads carry the content and the key order (`repo._ONE_COLS`)
+    has_content = "p_description" in one
     product = ProductView(
         id=row.product_id,
         name=row.p_name,
         images=tuple(row.p_images),
-        specs={str(k): str(v) for k, v in specs.items()},
+        specs=ordered_specs(row.p_specs, one["p_spec_order"] if has_content else None),
         condition=row.p_condition,
         warranty=row.p_warranty,
         reference_price_santim=None if row.p_reference_price is None else Santim(int(row.p_reference_price)),
@@ -202,6 +212,15 @@ def _view(row: Any) -> DropView:
         image_medium=row.p_image_medium,
         kind=row.p_kind,
         items=kit_items(row.p_items),
+        content=content_of(
+            one["p_description"],
+            one["p_key_facts"],
+            one["p_highlights"],
+            one["p_business_ideas"],
+            one["p_images_small"],
+        )
+        if has_content
+        else None,
     )
     return DropView(
         id=row.id,
@@ -286,9 +305,10 @@ async def list_public(
     return views, next_cursor
 
 
-async def get_public(conn: AsyncConnection, drop_id: uuid.UUID) -> DropView:
-    """A published drop, or 404 `NOT_FOUND` (missing and DRAFT look the same to users)."""
-    row = await repo.get_public(conn, drop_id)
+async def get_public(conn: AsyncConnection, drop_id: uuid.UUID, *, content: bool = False) -> DropView:
+    """A published drop, or 404 `NOT_FOUND` (missing and DRAFT look the same to users). `content` (B36): with
+    the prize content (`DropView.product.content`) and `specs` in the admin's order, for the drop detail."""
+    row = await repo.get_public(conn, drop_id, content=content)
     if row is None:
         raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
     return _view(row)
@@ -303,10 +323,10 @@ def public_code(raw: str) -> str:
     return code
 
 
-async def get_public_by_code(conn: AsyncConnection, code: str) -> DropView:
+async def get_public_by_code(conn: AsyncConnection, code: str, *, content: bool = False) -> DropView:
     """B19a: the published drop with this canonical code (`public_code`), or 404 `NOT_FOUND`: an unknown code
-    and a DRAFT's look the same."""
-    row = await repo.get_public_by_code(conn, code)
+    and a DRAFT's look the same. `content` as in `get_public`."""
+    row = await repo.get_public_by_code(conn, code, content=content)
     if row is None:
         raise ProblemError(ErrorCode.NOT_FOUND, 404, "no such drop")
     return _view(row)
@@ -527,7 +547,7 @@ async def create_draft(conn: AsyncConnection, spec: DraftSpec, now: datetime, *,
         phases=[(p.from_s, p.reset_s, k) for p, k in zip(spec.phases, spec.kinds, strict=True)],
         entry_fee_santim=spec.entry_fee_santim,
     )
-    row = await repo.get_any(conn, drop_id)
+    row = await repo.get_any(conn, drop_id, content=True)  # B36: admin create answers the drop detail
     if row is None:  # pragma: no cover - inserted above in this transaction
         raise RuntimeError("draft vanished")
     return _view(row)

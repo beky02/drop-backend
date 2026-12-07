@@ -442,7 +442,13 @@ any case, with or without `DR-`, O as 0 and I or L as 1 (`app/core/drop_codes.py
 the catalogue) are served on `Product` and `DropSummary.product`. B33 (migration 0025): `products.kind` (PRODUCT |
 KIT, NOT NULL, default PRODUCT) and `products.items` (jsonb `[{qty, name}]`, NOT NULL, default `[]`: none for a
 PRODUCT, 2–12 for a KIT, qty 1–99), served on both too; a business kit is one prize, won whole, with the same rules,
-money and clock as any drop. `products.category` adds GAMING, BARBER, CAFE, JUICE and TAILORING.
+money and clock as any drop. `products.category` adds GAMING, BARBER, CAFE, JUICE and TAILORING. B36 (migration 0028,
+contract 0.13.45): the prize content on `products`, written once by admin create and read by every drop of the prize:
+`description` (≤ 600, up to 3 line breaks), `key_facts` (0–4), `highlights` (0–4, PRODUCT only), `business_ideas`
+(0–3, KIT only), `images_small` (none or one per image), kit items' `note`, `valueSantim` (all or none, adding up to
+`reference_price_santim`) and `imageSmall`, and `spec_order` (the admin's key order of `specs`, which jsonb doesn't
+keep; NULL for a product made before 0028). `DropDetail.joinedLastHour` counts the drop's ACTIVE registrations with
+`registered_at` in the 60 minutes up to the read's database clock: a bare count, no joiner named.
 
 ## 5. Auction engine
 

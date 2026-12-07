@@ -114,7 +114,8 @@ def test_the_codes_and_the_info_rules(contract: dict[str, Any]) -> None:
     enum = contract["components"]["schemas"]["ErrorCode"]["enum"]
     assert enum[-2:] == ["ALREADY_VOTED", "POLL_CLOSED"]
     assert {ErrorCode.ALREADY_VOTED.value, ErrorCode.POLL_CLOSED.value} <= set(enum)
-    assert contract["info"]["version"] == "0.13.44"
+    # 0.13.44 or a later patch (B36: 0.13.45)
+    assert tuple(int(n) for n in contract["info"]["version"].split(".")) >= (0, 13, 44)
     info = _flat(contract["info"]["description"])
     assert (
         "`/me/*` writes and the poll vote (`POST /polls/{pollId}/votes`, 0.13.44: one bucket per user)"
