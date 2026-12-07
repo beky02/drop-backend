@@ -60,6 +60,55 @@ Additive, all optional. Contract 0.13.45 (patch). No money moves, and no flag is
    `registrations` gets no new index unless the plan shows the count needs one. If it does, that's a table the bid
    transaction uses, so B13d's perf rule applies.
 9. **Seeds:** `tools/seed.py` / `seed_drop.py` fill the new fields for their products, so dev shows the pages.
+10. **The specification table keeps the admin's order.** `specs` is a `jsonb` object, and Postgres doesn't keep a
+    jsonb object's key order. It sorts keys by length, then by bytes. So the design's table (Brand, Screen, Smart
+    system, Ports, In the box) would come back reordered. Fix it without changing the shape: store the admin's key
+    order beside it (for example `spec_order text[]`, the CHECK: the same keys as `specs`), and emit `specs` in that
+    order on every read (JSON objects keep insertion order in the app's parser). The contract gains one sentence:
+    "keys come in the order the admin gave them". Existing products keep today's order.
+
+## Admin create: every field (from the owner's design, 7 Dec 2026)
+/pm read the design's detail component (`V3DropDetailMix`, the boards "Mix · drop, upcoming (signed in)" and "Mix ·
+business kit, upcoming (signed in)") and mapped each element to what the admin enters. Rich content lives on the
+**product**, written once. Every drop of that prize reuses it, and products are add-only.
+
+**`POST /admin/products`** (✓ = today, **027** = this task):
+
+| Field | Product | Kit | Where it shows | |
+|---|---|---|---|---|
+| `name` | required | required | title | ✓ |
+| `kind` | PRODUCT | KIT | kit badge, which blocks show | ✓ |
+| `category` | required | required (GAMING, BARBER, CAFE, JUICE, TAILORING…) | fallback pictures | ✓ |
+| `images` (1–10), `imageMedium`, `imageSmall` | gallery (the design shows 4) | same | photo gallery, "1/4", thumbnails | ✓ |
+| `referencePriceSantim` | prize worth | the whole kit's worth (= the item values' sum when given) | "Prize worth ETB 85,000" | ✓ |
+| `costSantim` | required, admin only | same | never shown | ✓ |
+| `condition` | NEW/USED/REFURBISHED | same | "Condition": the app writes the words ("New, sealed box") from the enum | ✓ |
+| `warranty` (≤ 500) | | | "Warranty: 1 year from the shop" | ✓ |
+| `deliveryTerms` (≤ 2000) | | | "Delivery: free in Addis…" | ✓ |
+| `specs` (≤ 30) | the table | optional (the design: kits don't need it) | "Specifications" | ✓, order fixed by scope 10 |
+| `description` (≤ 600) | | | "About the prize" | **027** |
+| `keyFacts` (0–4) | e.g. 55" Screen, 4K HDR picture | e.g. 8 items in one prize, ETB 230k total value, 3 sockets needed, 3 × 4 m space | the four big tiles | **027** |
+| `highlights` (0–4) | e.g. 4K picture, Smart TV | not allowed | "Highlights" | **027** |
+| `items` (2–12) `qty`, `name` | not allowed | required | "In the kit", "8 items" (the qty sum) | ✓ |
+| item `note` (≤ 80), `valueSantim`, `imageSmall` | | optional | each row's second line, value, picture; "Total value" | **027** |
+| `businessIdeas` (0–3) | not allowed | e.g. "Charge per hour or per match." | "Start your business" | **027** |
+| `referenceSource`, `retailerReference`, `stock` | admin evidence | same | not on the page | ✓ |
+
+**`POST /admin/drops`:** nothing new. It takes `productId`, `startAt`, `registrationOpensAt`, `entryFeeSantim`,
+`ladderSantim` and `phases`. Everything else on the page is the server's or the app's work: the code, status,
+countdown and Ethiopian date, players, `joinedLastHour`, the cost card, max spend, the balance line, the phase chip,
+"Coming up next", share and help.
+
+**Open with the owner (not in this task unless they say):**
+- **Language.** The design writes every prize text in both Amharic and English: name, description, tiles,
+  highlights, specs, item names and notes, ideas, warranty, delivery. This task keeps one language (the owner's 5 Dec
+  call). Pairs would turn each text field into `{en, am}` and move the task to M. drop-frontend's PM has put it to
+  the owner.
+- **Kit item pictures.** The design draws a small icon per item type (TV, console, controller), not a photo. 027's
+  `imageSmall` takes a photo URL, and the app falls back to the kit's category picture. An `icon` list the app draws
+  would be a fixed enum to keep in step on both sides; not proposed.
+- **Fixing a typo** means a new product today (add-only). An admin edit of the content fields only (not name, price,
+  kind or items) can come with the admin design, which is paused.
 
 ## Out of scope
 - **Amharic/English pairs:** one language as the admin writes it, as with name and items; the owner's 5 Dec call is
@@ -81,4 +130,5 @@ Additive, all optional. Contract 0.13.45 (patch). No money moves, and no flag is
   API: the four kits and the plain prizes, with sample text from the owner's boards.
 
 ## Size
-S–M: about 2–3 h plus tests (one migration, the admin schema and validation, the read models, one count).
+S–M: about 2–3 h plus tests (one migration, the admin schema and validation, the read models, one count, the spec
+order).
