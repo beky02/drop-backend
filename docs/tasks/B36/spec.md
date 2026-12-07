@@ -69,6 +69,12 @@ Additive, all optional. Contract 0.13.45 (patch). No money moves, and no flag is
     order on every read (JSON objects keep insertion order in the app's parser). The contract gains one sentence:
     "keys come in the order the admin gave them". Existing products keep today's order.
 
+11. **`Product.imagesSmall`** (drop-frontend's reading, 7 Dec): an optional array of 160 px WebP URLs beside
+    `images`, either empty or exactly as long as `images` (→ 422 otherwise), each under the image rules and
+    `PRODUCT_IMAGE_HOSTS`. Its first entry equals `imageSmall` when both are given. It's for the gallery's 56 px
+    thumbnails of photos 2–4, so 3G phones don't load full-size photos for them. Empty means the app shows only the
+    first photo's thumbnail small.
+
 ## Admin create: every field (from the owner's design, 7 Dec 2026)
 /pm read the design's detail component (`V3DropDetailMix`, the boards "Mix · drop, upcoming (signed in)" and "Mix ·
 business kit, upcoming (signed in)") and mapped each element to what the admin enters. Rich content lives on the
@@ -82,6 +88,7 @@ business kit, upcoming (signed in)") and mapped each element to what the admin e
 | `kind` | PRODUCT | KIT | kit badge, which blocks show | ✓ |
 | `category` | required | required (GAMING, BARBER, CAFE, JUICE, TAILORING…) | fallback pictures | ✓ |
 | `images` (1–10), `imageMedium`, `imageSmall` | gallery (the design shows 4) | same | photo gallery, "1/4", thumbnails | ✓ |
+| `imagesSmall` (0 or as many as `images`) | | | the gallery's small thumbnails | **027** (scope 11) |
 | `referencePriceSantim` | prize worth | the whole kit's worth (= the item values' sum when given) | "Prize worth ETB 85,000" | ✓ |
 | `costSantim` | required, admin only | same | never shown | ✓ |
 | `condition` | NEW/USED/REFURBISHED | same | "Condition": the app writes the words ("New, sealed box") from the enum | ✓ |
