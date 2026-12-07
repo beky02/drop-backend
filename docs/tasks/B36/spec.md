@@ -3,8 +3,10 @@
 **Status:** proposed 7 Dec 2026 by /pm. drop-frontend's PM asked for it from the owner's new drop page and business-kit
 page (the owner, 7 Dec: "this 2, discuss with the backend PM"). The design: the owner's claude.ai design, section
 "7 · Drop & business kit detail · MIX (recommended)", boards "Mix · drop, upcoming (signed in)" and "Mix · business
-kit, upcoming (signed in)". /pm proposed these shapes to drop-frontend's PM on 7 Dec. Their contract request follows
-under `../drop-frontend/docs/contract-requests/`. Match the request, and list any difference in `plan.md`.
+kit, upcoming (signed in)". /pm proposed these shapes to drop-frontend's PM on 7 Dec. Their contract request is
+`../drop-frontend/docs/contract-requests/027-rich-prize-content.md` (their main `4815213f`, 7 Dec): these shapes,
+unchanged, no limit changes. Match it, and list any difference in `plan.md`. Their F90b fills the blocks after the
+0.13.45 sync.
 Starts on the owner's go. Today's order puts it after B35 unless the owner says otherwise.
 **Depends on:** B29 (admin product create), B31 (the shared public reads), B33 (kits: `kind`, `items`).
 **Read first:**
