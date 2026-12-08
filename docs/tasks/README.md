@@ -30,9 +30,10 @@ redeploy (migrate first, between drops). M1 built: your AfroMessage test send le
 paid production: B20e, P5, KYC.
 
 - **In flight:** none
-- **Next:** [B35](B35/spec.md) — Telegram sign-in (L, ~5–6 h + gates; split at its plan gate: the account and status
-  first, then the bot and webhook). On your go.
-- **Then:** [B32](B32/spec.md) on your go (drop-frontend's request 026); [B21j](B21j/spec.md) after your D1;
+- **Next:** [B37](B37/spec.md) — winners stats and a category filter (S, ~1–2 h; drop-frontend's request 028 for the
+  desktop Winners page). On your go.
+- **Then:** [B35](B35/spec.md) — Telegram sign-in (L, ~5–6 h + gates; split at its plan gate: the account and status
+  first, then the bot and webhook). On your go; [B32](B32/spec.md) on your go (drop-frontend's request 026); [B21j](B21j/spec.md) after your D1;
   [B12h](B12h/spec.md) after B21j.
 - **Alongside, own session:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks in the invariants
   (S–M): no migration, contract or perf path, no file B35 touches (assumed); its gate runs after B35's.
