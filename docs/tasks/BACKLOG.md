@@ -2559,6 +2559,14 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
 
 ### No task yet
 
+- [ ] **Staff and insider block before real users** (8 Dec 2026, /pm, from drop-frontend's desktop Fairness page,
+  F99). PRD §"No house bidding" (DROP, its staff, contractors, suppliers and their households may not register or bid,
+  "enforced by ID and device checks and audited monthly") and TDD's threat table ("Staff MSISDN/ID blocklist; monthly
+  audit of winners against the staff and supplier list") are not built: no blocklist, no join refusal, no audit.
+  Production refuses demo money (`TEST_CREDIT`, migration 0001), but a staff member's own account with real money
+  could join. Until it lands, the Fairness page states the staff rule as policy, not as "blocked" (told drop-frontend's
+  PM on 8 Dec). Scope with the owner: who keeps the list, phone-only or ID too, the join's refusal code, the monthly
+  winners audit
 - [ ] The default timer (the owner, 5 Dec 2026: "waiting five minutes after reset is a lot", after testing). The
   defaults reset to 5:00 for the first 20 minutes (3:00 from 20, 1:00 from 35, 0:30 from 45, 0:10 from 60), and
   players hold back until the clock is nearly out, so the room waits nearly the whole reset after each bid. The
