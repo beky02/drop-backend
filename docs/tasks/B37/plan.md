@@ -63,7 +63,6 @@ no split, no migration (head 0028), contract 0.13.45 → 0.13.46 (patch).
   schema `$ref`s it), `kind: Literal["kit"] | None`, both → 422; the copy made on the first read on `app.state`
   (as the cap: `api.py` unchanged).
 - `app/shared/shared_reads.py`: `/winners`' params gain `category`, `kind` (else a filtered page is never shared).
-- `tools/selection.py`: `HTTP_STACK` gains `app/shared/shared_reads.py` (the BACKLOG §4 row, option A).
 - Tests as §2. No migration. No dependency.
 
 ## 4. Decisions (recommended answers, pre-approved)
@@ -77,8 +76,11 @@ no split, no migration (head 0028), contract 0.13.45 → 0.13.46 (patch).
   words ("null … on later pages"), and B36's always-sent rule.
 - **D3 — ties:** the `ProductCategory` enum order (PHONE, TV, APPLIANCE, AIRTIME, OTHER, GAMING, BARBER, CAFE, JUICE,
   TAILORING), then `kit`.
-- **D4 — BACKLOG §4 `HTTP_STACK` row: option A** (add `shared_reads.py` to `tools/selection.py`'s `HTTP_STACK`; no
-  CLAUDE.md change). A check added, not removed. B37's perf then becomes owed (§3), with the rest.
+- **D4 — BACKLOG §4 `HTTP_STACK` row: left for the owner.** The lead recommended option A (add `shared_reads.py`
+  to `tools/selection.py`'s `HTTP_STACK`), but `tests/meta/test_b13_gate.py::test_claude_md_names_make_gate_and_its_perf_paths`
+  requires every `HTTP_STACK` path in CLAUDE.md, so A edits CLAUDE.md too, and the row says CLAUDE.md is the
+  owner's. B37 doesn't pick. By CLAUDE.md's own words ("`api.py` and its middlewares") B37 touches a perf path:
+  `make perf AB=main` is owed with the rest (§3); the row stays open, its trigger noted as met by B37.
 
 ## 5. Query cost (`EXPLAIN`)
 
@@ -100,7 +102,7 @@ in the report. A new index is BACKLOG §4 B12e's (a migration on `drops`, every 
 
 ## 7. Gates and panel
 
-- Standing rule (27 Nov): related tests + `make check`; `make gate`, `make perf AB=main` (now required by D4) and
+- Standing rule (27 Nov): related tests + `make check`; `make gate`, `make perf AB=main` (required by CLAUDE.md's wording, D4) and
   `make verify` owed in BACKLOG §3. Related tests: the B23a unit/integration/contract files, B23c/B33/B31 contract
   files, `test_shared_reads.py`, `test_b31_shared_reads.py`, `test_api_headers.py`, `test_selection*`,
   `tests/unit/core/test_reports.py`, `make openapi`.

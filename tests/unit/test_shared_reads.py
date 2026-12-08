@@ -758,7 +758,9 @@ async def test_null_personal_fields_are_kept() -> None:
         ("/v1/drops", b"status=live&cursor=abc", True),
         ("/v1/drops", b"status=upcoming&kind=kit&cursor=abc", True),  # B33: the list's own parameter
         ("/v1/drops", b"status=live&x=1", False),
-        ("/v1/winners", b"kind=kit", False),  # only the drop list reads `kind`
+        ("/v1/winners", b"kind=kit", True),  # B37: the winners' Kits chip
+        ("/v1/winners", b"category=PHONE&cursor=abc&q=a", True),  # B37: a category chip
+        ("/v1/drops/x", b"kind=kit", False),  # a drop reads no `kind`
         ("/v1/drops", b"status=live&status=upcoming", True),
         ("/v1/winners", b"q=phone&cursor=abc", True),
         ("/v1/winners", b"status=live", False),

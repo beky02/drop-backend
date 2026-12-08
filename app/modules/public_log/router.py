@@ -37,6 +37,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.core.drop_codes import parse as parse_code
 from app.modules.auth.interface import OptionalUserDep, bearer_scheme, current_user
+from app.modules.drops.interface import ProductCategory
 from app.modules.public_log import service, share_page
 from app.shared.config import settings_of
 from app.shared.db import engine_of, snapshot, sqlstate_of
@@ -152,20 +153,38 @@ def _winners_cap(request: Request) -> InFlightCap:
     return cap
 
 
+def _winners_overview(request: Request) -> service.OverviewCopy:
+    """B37 (plan D1): this process's copy of the first page's stats and chips, made on the first read as the
+    cap is (`api.py` unchanged; no await between the check and the set)."""
+    copy = getattr(request.app.state, "winners_overview", None)
+    if copy is None:
+        copy = service.OverviewCopy()
+        request.app.state.winners_overview = copy
+    if not isinstance(copy, service.OverviewCopy):
+        raise RuntimeError("app.state.winners_overview is not an OverviewCopy")
+    return copy
+
+
 @router.get("/winners", tags=["winners"])
 async def list_winners(
     request: Request,
     cursor: Annotated[str | None, Query(max_length=service.CURSOR_MAX_LEN)] = None,
     q: Annotated[str | None, Query(min_length=1, max_length=service.Q_MAX_LEN)] = None,
+    category: Annotated[ProductCategory | None, Query()] = None,
+    kind: Annotated[Literal["kit"] | None, Query()] = None,
 ) -> JSONResponse:
-    """B23a: public (no auth dependency, so any Authorization header is ignored). The cursor and `q` are read
-    before a connection is taken. Over its cap, or past its statement time limit (security review MINOR 2:
-    an unindexed sort, a `q` that matches nothing), 503 + `Retry-After: 1`: nothing was changed."""
-    after = None if cursor is None else service.decode_winners_cursor(cursor)
+    """B23a: public (no auth dependency, so any Authorization header is ignored). The chip, the cursor and `q`
+    are read before a connection is taken (B37: both chips, or a cursor of another chip, 422). Over its cap,
+    or past its statement time limit (security review MINOR 2: an unindexed sort, a `q` that matches nothing),
+    503 + `Retry-After: 1`: nothing was changed."""
+    chip = service.winners_chip(category, kind)
+    after = None if cursor is None else service.decode_winners_cursor(cursor, chip)
     search = None if q is None else service.winners_search(q)
     try:
         async with _winners_cap(request).slot(), snapshot(engine_of(request)) as conn:
-            body = await service.winners(conn, after=after, search=search)
+            body = await service.winners(
+                conn, after=after, search=search, chip=chip, overview=_winners_overview(request)
+            )
     except DBAPIError as exc:
         if sqlstate_of(exc) != service.QUERY_CANCELED:
             raise

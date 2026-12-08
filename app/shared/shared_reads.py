@@ -92,7 +92,9 @@ SHARED_READS: Final = (
     SharedRead("`GET /drops/by-code/{code}`", re.compile(r"/v1/drops/by-code/[^/]+"), 5, drop_state=True),
     SharedRead("`GET /drops/{dropId}/result`", re.compile(r"/v1/drops/[^/]+/result"), 30),
     SharedRead("`GET /drops/{dropId}`", re.compile(r"/v1/drops/[^/]+"), 5, drop_state=True),
-    SharedRead("`GET /winners`", re.compile(r"/v1/winners"), 10, frozenset({"cursor", "q"})),
+    SharedRead(  # B37: `category` and `kind`, each chip its own answer
+        "`GET /winners`", re.compile(r"/v1/winners"), 10, frozenset({"cursor", "q", "category", "kind"})
+    ),
     SharedRead("`GET /polls/current`", re.compile(r"/v1/polls/current"), 30),  # B34a (plan D2)
 )
 # One alternation in the table's order: the first alternative that matches the whole path is the read
