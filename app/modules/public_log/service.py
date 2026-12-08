@@ -30,7 +30,7 @@ from app.core.drop_codes import parse as parse_code
 from app.core.fees import gross_spend  # B22b: moved to app/core (one formula with My drops)
 from app.core.hashchain import ChainRow, daily_root, iso_ms, verify_chain
 from app.core.limits import addis_date
-from app.core.money import Santim
+from app.core.money import Santim, require_int
 from app.core.reports import addis_day_bounds, mean_half_up
 from app.modules.drops.interface import ProductCategory, get_public_by_code
 from app.modules.public_log import repo, share_page
@@ -428,11 +428,12 @@ def winners_overview(groups: list[Any]) -> Overview:
     won = value = entry = spent = 0
     for g in groups:
         key = ("kind", "kit") if g.kind == "KIT" else ("category", g.category)
-        chips[key] = chips.get(key, 0) + int(g.shown)
-        won += int(g.won)
-        value += int(g.value_santim)
-        entry += int(g.entry_santim)
-        spent += int(g.spent_santim)
+        # require_int, never int(): a lost bigint cast (a Decimal from `sum`) fails loudly (money NIT 1)
+        chips[key] = chips.get(key, 0) + require_int(g.shown, "shown")
+        won += require_int(g.won, "won")
+        value += require_int(g.value_santim, "value_santim")
+        entry += require_int(g.entry_santim, "entry_santim")
+        spent += require_int(g.spent_santim, "spent_santim")
     filters = [
         {name: chip, "count": count}
         for (name, chip), count in sorted(

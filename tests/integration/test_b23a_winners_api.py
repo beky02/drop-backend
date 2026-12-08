@@ -587,8 +587,8 @@ async def test_b37_stats_and_filters_over_the_list(rig: ApiRig, clean_db: DbUrls
 
 async def test_b37_overview_is_kept_ten_seconds(rig: ApiRig, clean_db: DbUrls) -> None:
     """Plan D1: the process keeps the first page's stats and chips (`app.state.winners_overview`, made on the
-    first read), so a new forfeit shows in the items at once and in the chips' figures only once the copy is
-    recounted."""
+    first read), so a product changed to a kit shows in the items at once and in the chips only once the copy
+    is recounted."""
     won = await awarded_drop(rig)
     first = await _winners(rig)
     app = getattr(rig.client, "_transport").app  # noqa: B009 - the in-process app behind the test client

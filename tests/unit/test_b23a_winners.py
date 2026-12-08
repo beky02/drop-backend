@@ -6,6 +6,7 @@ import base64
 import json
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -203,7 +204,7 @@ def _group(
     *,
     shown: int = 1,
     won: int | None = None,
-    value: int = 0,
+    value: int | Decimal = 0,
     entry: int = 0,
     spent: int = 0,
 ) -> SimpleNamespace:
@@ -239,11 +240,17 @@ def test_b37_forfeited_in_chips_not_stats() -> None:
     assert service.winners_overview([_group(shown=10, won=9)])[0] is None
 
 
-def test_b37_null_reference_price_left_out() -> None:
-    """The SQL sum leaves a null price out (`sum` skips nulls, coalesce for none at all); the drop still
-    counts in `prizesWon`: a group of 10 whose prices sum to 5 priced ones' still says 10."""
+def test_b37_unpriced_drops_still_count_as_won() -> None:
+    """A group's `value_santim` is already the SQL sum without its null prices (the integration test
+    `test_b37_stats_and_filters_over_the_list` feeds a real null); its drops all count in `prizesWon`."""
     stats, _ = service.winners_overview([_group(shown=10, value=50_000)])
     assert stats is not None and (stats["prizesWon"], stats["totalPrizeValueSantim"]) == (10, 50_000)
+
+
+def test_b37_a_decimal_sum_fails_loudly() -> None:
+    """Money NIT 1: a sum that comes back as a Decimal (a lost bigint cast) is refused, never rounded."""
+    with pytest.raises(TypeError):
+        service.winners_overview([_group(shown=10, value=Decimal(5))])
 
 
 @pytest.mark.parametrize(("spent", "average"), [(15, 2), (14, 1), (25, 3), (5, 1)])

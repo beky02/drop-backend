@@ -40,7 +40,7 @@ no split, no migration (head 0028), contract 0.13.45 → 0.13.46 (patch).
 | Both filters together are 422 with `loc` naming `kind`; a bad category is 422 | `test_b23a_winners_api.py::test_bad_params_422` (new rows) |
 | `stats` null at 9 qualifying winners, set at 10 | `test_b23a_winners.py::test_b37_stats_from_ten_winners`; `test_b23a_winners_api.py::test_b37_stats_and_filters_over_the_list` |
 | FORFEITED in neither the stats nor the average, but in the list and the chips | `test_b23a_winners.py::test_b37_forfeited_in_chips_not_stats`; `test_b23a_winners_api.py::test_b37_stats_and_filters_over_the_list` |
-| A null `referencePriceSantim` is left out of the total | `test_b23a_winners.py::test_b37_null_reference_price_left_out` |
+| A null `referencePriceSantim` is left out of the total | `test_b23a_winners_api.py::test_b37_stats_and_filters_over_the_list` (a real null), `test_b23a_winners.py::test_b37_unpriced_drops_still_count_as_won` |
 | Rounding tested at .5 | `tests/unit/core/test_reports.py::test_mean_half_up` (2.5 → 3, 1.5 → 2, 1e14 + .5); `test_b23a_winners.py::test_b37_average_rounds_half_up` |
 | `filters` leaves out zeros, kits under `kind` only, most first, ties fixed | `test_b23a_winners.py::test_b37_filters_order_and_kits` |
 | `stats`/`filters` on the first page only, null later; the same figures under any `q` or filter | `test_b23a_winners_api.py::test_b37_stats_and_filters_over_the_list` |
