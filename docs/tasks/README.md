@@ -29,7 +29,7 @@ prize content. Staging runs 0.13.44 (redeployed 7 Dec); 0028 and the placeholder
 redeploy (migrate first, between drops). M1 built: your AfroMessage test send left (B16b). M2: V14 / F11 builds on B26c. M3: B23f (the photo). Before
 paid production: B20e, P5, KYC.
 
-- **In flight:** none
+- **In flight:** B37 — winners stats and a category filter (task/B37, worktree b37-winners-stats-5c9733)
 - **Next:** [B37](B37/spec.md) — winners stats and a category filter (S, ~1–2 h; drop-frontend's request 028 for the
   desktop Winners page). On your go.
 - **Then:** [B35](B35/spec.md) — Telegram sign-in (L, ~5–6 h + gates; split at its plan gate: the account and status
