@@ -2162,7 +2162,8 @@ paths:
       description: >-
         Public (an Authorization header is ignored, even one that doesn't verify). Drops won (AWARDED, FULFILLED,
         and FORFEITED: forfeited wins are listed, without a photo), newest `closedAt` first, ties by `dropId`
-        descending, pages of 20: pass `nextCursor` back as `cursor` with the same `q` (null: the last page). `q`
+        descending, pages of 20: pass `nextCursor` back as `cursor` with the same `q`, `category` and `kind` (null:
+        the last page). `q`
         (trimmed) matches the product name (case-insensitive, any part of it; `%` and `_` match themselves) or the
         drop's code exactly, read as `GET /drops/by-code/{code}` reads it (`dr-7k2q9` and `7K2Q9` find `DR-7K2Q9`);
         it never searches a phone number or anything else about the winner (don't send one: it finds nothing). Omit
@@ -2174,10 +2175,12 @@ paths:
         delivery), except one that shows a `winnerPhoneMask` or a `deliveryPhotoUrl`, which is never shared: an
         opt-out hides them at once. With an Authorization header the page is the same, never shared. **B37
         (0.13.46):** the chips `category` or `kind` (one at a time) narrow the list and combine with `q`; a cursor
-        belongs to its filter (pass `nextCursor` back with the same `category` or `kind`, as `GET /drops`' `kind`).
-        The first page (no `cursor`) carries `stats` and `filters` over the whole history, whatever the `q` or the
-        chip; later pages carry them as null. They are counts and sums only (no handle, mask or photo), on the
-        shared answer, and may be up to 10 s behind the items (the server keeps its own copy that long).
+        belongs to its chip (another chip's, or none's, is 422), as `GET /drops`' `kind`. The first page (no
+        `cursor`) carries `stats` and `filters` over the whole history, whatever the `q` or the chip; later pages
+        carry them as null. They are counts and sums only (no handle, mask or photo), on the shared answer, and may
+        be up to 10 s behind the items (the server keeps its own copy that long), so a shared page's figures may be
+        up to 20 s old in all. Rarely, when the server can't count them within the read's time limit, a first page
+        still answers 200 with its items and both null: show the All chip only and hide the stats row.
       security: []
       parameters:
         - name: cursor
@@ -2198,7 +2201,9 @@ paths:
           in: query
           required: false
           schema: { type: string, enum: [kit] }
-          description: B37, the Kits chip. Only winners of drops whose product is a KIT. Not with `category` (422).
+          description: >-
+            B37, the Kits chip. Only winners of drops whose product is a KIT. Not with `category` (422). `product`
+            is not a chip here (422): for every prize send no chip, for one kind of product send its `category`.
       responses:
         "200":
           description: Page of winners
@@ -2219,7 +2224,8 @@ paths:
                       B37, the stats row. Over every winner the list shows, ignoring `q`, `category` and `kind`
                       (every first page carries the same figures), counting AWARDED and FULFILLED drops only (a
                       FORFEITED prize reached nobody: it stays in `items` and in `filters`). Null below 10 such
-                      winners (the server's own threshold: hide the row) and on every page after the first.
+                      winners (the server's own threshold: hide the row), on every page after the first, and on a
+                      first page the server couldn't count in time (rare: hide the row).
                     properties:
                       prizesWon: { type: integer, minimum: 10, example: 126 }
                       totalPrizeValueSantim:
@@ -2241,12 +2247,15 @@ paths:
                       FULFILLED and FORFEITED), ignoring `q` and the active chip; a kit counts under `kind: kit`
                       only. Most first, ties in `ProductCategory`'s order then `kit`; chips with no winner are left
                       out (`[]` with none). Labels are the app's copy (show an unknown category as OTHER's). On the
-                      first page; null on later pages.
+                      first page; null on later pages and on a first page the server couldn't count in time (rare:
+                      show All only). Up to 10 s behind the items: keep showing the chip the URL names even when
+                      it isn't listed yet (its first winner's chip comes with the next count).
                     items:
                       type: object
                       description: Exactly one of `category` or `kind`.
                       required: [count]
                       additionalProperties: false
+                      oneOf: [{ required: [category] }, { required: [kind] }]
                       properties:
                         category: { $ref: "#/components/schemas/ProductCategory" }
                         kind: { type: string, enum: [kit] }

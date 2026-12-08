@@ -71,7 +71,8 @@ no split, no migration (head 0028), contract 0.13.45 → 0.13.46 (patch).
   with an Authorization header, or showing a mask) doesn't recount; at worst the chips and stats are 10 s behind the
   items, as a shared page already is. Monotonic clock, injected for tests (no new clock read in a test: B13a). The
   copy is read and filled inside the cap, the snapshot and the 2 s limit; concurrent misses each count (no
-  single-flight: one cheap statement).
+  single-flight: one cheap statement). (From the reviews: the count runs in a savepoint; past the 2 s limit the
+  first page keeps its items with `stats` and `filters` null, and nobody recounts for 10 s. The contract says so.)
 - **D2 — later pages:** `stats` and `filters` are always sent (required), null on later pages: request 028's own
   words ("null … on later pages"), and B36's always-sent rule.
 - **D3 — ties:** the `ProductCategory` enum order (PHONE, TV, APPLIANCE, AIRTIME, OTHER, GAMING, BARBER, CAFE, JUICE,

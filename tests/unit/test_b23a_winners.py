@@ -344,8 +344,8 @@ async def test_b37_overview_copy(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_b37_overview_survives_a_slow_count(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Security MINOR 1: past the time limit (57014) the page gets the last good copy (nulls without one) and
-    nobody recounts for `ttl_s`; any other database error is raised; an older count never replaces a newer."""
+    """Security MINOR 1: past the time limit (57014) the page gets nulls, never an older copy (contract MAJOR
+    1), and nobody recounts for `ttl_s`; any other database error is raised."""
     fail: list[str | None] = ["57014"]
     calls = 0
 
@@ -367,7 +367,7 @@ async def test_b37_overview_survives_a_slow_count(monkeypatch: pytest.MonkeyPatc
     good = await copy.get(conn)  # type: ignore[arg-type]
     assert good[1] == [{"category": "PHONE", "count": 2}] and calls == 2
     now[0], fail[0] = 25.0, "57014"
-    assert await copy.get(conn) == good and calls == 3  # type: ignore[arg-type]  # the last good copy
+    assert await copy.get(conn) == (None, None) and calls == 3  # type: ignore[arg-type]  # not the old one
     now[0], fail[0] = 40.0, "40001"
     with pytest.raises(DBAPIError):
         await copy.get(conn)  # type: ignore[arg-type]

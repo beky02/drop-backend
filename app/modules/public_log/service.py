@@ -456,23 +456,21 @@ class OverviewCopy:
     first page that isn't shared (`q`, an Authorization header, a mask) doesn't recount. Read and filled
     inside the caller's snapshot; concurrent misses each count (one cheap statement), and an older count never
     replaces a newer one. The count runs in a savepoint: past the read's time limit (57014; security review
-    MINOR 1) the page keeps its items and gets the last good copy, or nulls without one, and nobody recounts
-    for `ttl_s`, so a slow count can't hold the cap on every first page. No clock but the one given."""
+    MINOR 1) the page keeps its items with both null (the contract's "couldn't count in time"; never an older
+    copy: contract review MAJOR 1), and nobody recounts for `ttl_s`, so a slow count can't hold the cap on
+    every first page. No clock but the one given."""
 
     def __init__(self, ttl_s: float = OVERVIEW_TTL_S, clock: Callable[[], float] = time.monotonic) -> None:
         self._ttl_s, self._clock = ttl_s, clock
         self._kept: tuple[float, Overview] | None = None
         self._failed_at: float | None = None
 
-    def _last(self) -> Overview:
-        return (None, None) if self._kept is None else self._kept[1]
-
     async def get(self, conn: AsyncConnection) -> Overview:
         now = self._clock()
         if self._kept is not None and now - self._kept[0] < self._ttl_s:
             return self._kept[1]
         if self._failed_at is not None and now - self._failed_at < self._ttl_s:
-            return self._last()
+            return None, None
         try:
             async with conn.begin_nested():
                 groups = await repo.winner_groups(conn)
@@ -480,8 +478,8 @@ class OverviewCopy:
             if sqlstate_of(exc) != QUERY_CANCELED:
                 raise
             self._failed_at = now
-            log.warning("winners_overview_timed_out", kept=self._kept is not None)
-            return self._last()
+            log.warning("winners_overview_timed_out")
+            return None, None
         overview = winners_overview(groups)
         if self._kept is None or now >= self._kept[0]:  # security NIT 3: never older over newer
             self._kept, self._failed_at = (now, overview), None

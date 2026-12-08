@@ -11,7 +11,7 @@ no `ErrorCode`, no golden.
   has this category"). Both together → 422 `VALIDATION`, `errors[].loc: [query, kind]`. A cursor belongs to its
   filter, as `GET /drops`' `kind`: one used with another filter, or with none, is 422 `loc: [query, cursor]`.
   Cursors from 0.13.45 keep paging the unfiltered list. `category` and `kind` are part of the shared answer's key
-  (the `Cache-Control` rule's line says so).
+  (the `Cache-Control` rule's line says so). `kind=product` is 422 here (it is a `GET /drops` value, not a chip).
 - The 200 gains two **required** members (request 028 had them optional; always sent, so nothing to test for absence):
   - `stats` (`{prizesWon, totalPrizeValueSantim, averageSpentSantim}` | null): over every winner the list shows,
     ignoring `q` and the chip, AWARDED and FULFILLED only (a FORFEITED win stays in `items` and `filters`). The total
@@ -20,11 +20,18 @@ no `ErrorCode`, no golden.
     page after the first.
   - `filters` (`[{category, count} | {kind: "kit", count}]` | null): the chips' counts over the rows the list shows
     (AWARDED, FULFILLED, FORFEITED), ignoring `q` and the active chip. Most first, ties in `ProductCategory`'s order
-    then `kit`, zeros left out: `[]` with no winner (028 didn't say). Null on later pages.
+    then `kit`, zeros left out: `[]` with no winner (028 didn't say). Null on later pages. Each entry has exactly one
+    of `category` or `kind` (a `oneOf` in the schema: the generated type is a union).
   - Both are counts and sums only, on the shared answer; the server keeps its own copy of them for 10 s, so they may
-    be up to 10 s behind the items (as a shared page is).
-- **For drop-frontend at sync:** regenerate the types; the winners mocks gain `stats` and `filters` (null on a later
-  page, `stats` null below 10) and the two parameters; the URL's chip goes into both the first and the later requests.
+    be up to 10 s behind the items (a shared page's up to 20 s old in all): keep showing the chip the URL names even
+    when `filters` doesn't list it yet.
+  - Rarely, when the server can't count them within the read's time limit, a **first** page answers 200 with its
+    items and both null (show All only, hide the stats row); the server then doesn't recount for 10 s.
+- **For drop-frontend at sync:** regenerate the types; the URL's chip goes into both the first and the later
+  requests. As with 0.13.45: (a) the 200 object is `additionalProperties: false`, so a validator built from 0.13.45
+  refuses every 0.13.46 answer, and a 0.13.46 one refuses a mock without `stats` and `filters` (both required: null on
+  a later page, `stats` null below 10); (b) staging answers 0.13.45 until it is redeployed, so F100 should treat both
+  as possibly absent until staging answers 0.13.46 (then the stats row stays hidden and only All shows).
 
 ## 0.13.45 — 2026-12-07
 Patch bump (after B34b's 0.13.44). B36 (7 Dec 2026; drop-frontend's request 027, the shapes agreed with their PM, the
