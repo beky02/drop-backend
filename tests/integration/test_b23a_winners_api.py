@@ -614,3 +614,25 @@ async def test_b37_filtered_pages_are_shared(clean_db: DbUrls, telebirr_keys: Ke
         kit_page = (await rig.client.get("/v1/winners", params={"kind": "kit"})).json()
         phone_page = (await rig.client.get("/v1/winners", params={"category": "PHONE"})).json()
         assert _ids(kit_page) != _ids(phone_page)
+
+
+async def test_b37_a_slow_count_keeps_the_page(rig: ApiRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Security MINOR 1: the stats and chips' count past the read's time limit is rolled back to its
+    savepoint; the page keeps its items (200) with `stats` and `filters` null, and the process doesn't recount
+    for 10 s."""
+    await awarded_drop(rig)
+    real = repo.winner_groups
+    counted = 0
+
+    async def slow(conn: Any) -> Any:
+        nonlocal counted
+        counted += 1
+        await conn.execute(text("SELECT set_config('statement_timeout', '1', true)"))
+        await conn.execute(text("SELECT pg_sleep(0.2)"))
+        return await real(conn)
+
+    monkeypatch.setattr(repo, "winner_groups", slow)
+    for _ in range(2):
+        body = await _winners(rig)
+        assert len(body["items"]) == 1 and (body["stats"], body["filters"]) == (None, None)
+    assert counted == 1

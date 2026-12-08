@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import json
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -12,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from sqlalchemy.exc import DBAPIError
 
 from app.modules.public_log import repo, service
 from app.shared.errors import ProblemError
@@ -294,7 +297,25 @@ def test_b37_unknown_category_sorts_last_among_ties() -> None:
 
 
 class _Conn:
-    """Stands in for the snapshot's connection (`repo.winner_groups` is replaced)."""
+    """Stands in for the snapshot's connection (`repo.winner_groups` is replaced): counts savepoints."""
+
+    def __init__(self) -> None:
+        self.savepoints = 0
+
+    @asynccontextmanager
+    async def begin_nested(self) -> AsyncIterator[None]:
+        self.savepoints += 1
+        yield
+
+
+class _DriverError(Exception):
+    def __init__(self, sqlstate: str) -> None:
+        super().__init__(sqlstate)
+        self.sqlstate = sqlstate
+
+
+def _db_error(sqlstate: str) -> DBAPIError:
+    return DBAPIError("SELECT …", {}, _DriverError(sqlstate))
 
 
 async def test_b37_overview_copy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -320,3 +341,34 @@ async def test_b37_overview_copy(monkeypatch: pytest.MonkeyPatch) -> None:
     await always.get(conn)  # type: ignore[arg-type]
     assert len(calls) == 4
     assert service.OVERVIEW_TTL_S == 10.0
+
+
+async def test_b37_overview_survives_a_slow_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Security MINOR 1: past the time limit (57014) the page gets the last good copy (nulls without one) and
+    nobody recounts for `ttl_s`; any other database error is raised; an older count never replaces a newer."""
+    fail: list[str | None] = ["57014"]
+    calls = 0
+
+    async def groups(conn: object) -> list[SimpleNamespace]:
+        nonlocal calls
+        calls += 1
+        if fail[0] is not None:
+            raise _db_error(fail[0])
+        return [_group(shown=calls)]
+
+    monkeypatch.setattr(repo, "winner_groups", groups)
+    now = [0.0]
+    copy = service.OverviewCopy(ttl_s=10, clock=lambda: now[0])
+    conn = _Conn()
+    assert await copy.get(conn) == (None, None) and calls == 1  # type: ignore[arg-type]
+    now[0] = 9.9
+    assert await copy.get(conn) == (None, None) and calls == 1  # type: ignore[arg-type]  # no retry
+    now[0], fail[0] = 10.0, None
+    good = await copy.get(conn)  # type: ignore[arg-type]
+    assert good[1] == [{"category": "PHONE", "count": 2}] and calls == 2
+    now[0], fail[0] = 25.0, "57014"
+    assert await copy.get(conn) == good and calls == 3  # type: ignore[arg-type]  # the last good copy
+    now[0], fail[0] = 40.0, "40001"
+    with pytest.raises(DBAPIError):
+        await copy.get(conn)  # type: ignore[arg-type]
+    assert conn.savepoints == 4
