@@ -1,5 +1,31 @@
 # Contract changelog
 
+## 0.13.46 — 2026-12-08
+Patch bump (after B36's 0.13.45). B37 (8 Dec 2026; drop-frontend's request 028 for the desktop Winners page, F100,
+the shape /pm proposed; the owner's answers of 8 Dec: forfeited wins "Awarded + delivered only", the stats row "From
+10 winners"): **winners stats and a category filter.** Additive. No money moves, no migration, no flag, no WS event,
+no `ErrorCode`, no golden.
+- **`GET /winners`** takes `category` (a `ProductCategory`) or `kind` (`kit`), one at a time, each combining with
+  `q`. `category=X` is the PRODUCTs of category X only: **a business kit is under `kind=kit` only**, whatever its
+  category (a game-zone kit, GAMING, is a Kits win), so no winner is under two chips (request 028 said "whose product
+  has this category"). Both together → 422 `VALIDATION`, `errors[].loc: [query, kind]`. A cursor belongs to its
+  filter, as `GET /drops`' `kind`: one used with another filter, or with none, is 422 `loc: [query, cursor]`.
+  Cursors from 0.13.45 keep paging the unfiltered list. `category` and `kind` are part of the shared answer's key
+  (the `Cache-Control` rule's line says so).
+- The 200 gains two **required** members (request 028 had them optional; always sent, so nothing to test for absence):
+  - `stats` (`{prizesWon, totalPrizeValueSantim, averageSpentSantim}` | null): over every winner the list shows,
+    ignoring `q` and the chip, AWARDED and FULFILLED only (a FORFEITED win stays in `items` and `filters`). The total
+    leaves out a null `referencePriceSantim`; the average is the mean `winnerSpentSantim` (entry included) rounded
+    **half up** to the santim (028: "to the nearest santim"). Null below 10 such winners (hide the row) and on every
+    page after the first.
+  - `filters` (`[{category, count} | {kind: "kit", count}]` | null): the chips' counts over the rows the list shows
+    (AWARDED, FULFILLED, FORFEITED), ignoring `q` and the active chip. Most first, ties in `ProductCategory`'s order
+    then `kit`, zeros left out: `[]` with no winner (028 didn't say). Null on later pages.
+  - Both are counts and sums only, on the shared answer; the server keeps its own copy of them for 10 s, so they may
+    be up to 10 s behind the items (as a shared page is).
+- **For drop-frontend at sync:** regenerate the types; the winners mocks gain `stats` and `filters` (null on a later
+  page, `stats` null below 10) and the two parameters; the URL's chip goes into both the first and the later requests.
+
 ## 0.13.45 — 2026-12-07
 Patch bump (after B34b's 0.13.44). B36 (7 Dec 2026; drop-frontend's request 027, the shapes agreed with their PM, the
 owner's answers of 7 Dec: one language, B36 before B35): **rich prize content for the new drop and business-kit pages.**

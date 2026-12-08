@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.45
+  version: 0.13.46
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -191,7 +191,8 @@ info:
     - `Cache-Control: no-store` on every response except these:
       - **The shared reads (B31, 0.13.35):** the 200s of `GET /drops` (each `status`, `kind` and `cursor` its own
         answer), `GET /drops/{dropId}`,
-        `GET /drops/by-code/{code}`, `GET /winners` (with or without `q` and `cursor`),
+        `GET /drops/by-code/{code}`, `GET /winners` (with or without `q`, `cursor`, `category` and `kind`; each its own
+        answer),
         `GET /drops/{dropId}/result` and `GET /polls/current` (B34a, 0.13.43) to a request **without an
         Authorization header** send
         `Cache-Control: public, max-age=0, s-maxage=N`: N is 5 for the drop lists, a drop and by-code, 10 for
@@ -2171,7 +2172,12 @@ paths:
         reads in flight and a time limit on the read: over either, 503 at once, nothing changed. A page without an
         Authorization header is shared and may be up to 10 s old (see the `Cache-Control` rule: a new winner, a
         delivery), except one that shows a `winnerPhoneMask` or a `deliveryPhotoUrl`, which is never shared: an
-        opt-out hides them at once. With an Authorization header the page is the same, never shared.
+        opt-out hides them at once. With an Authorization header the page is the same, never shared. **B37
+        (0.13.46):** the chips `category` or `kind` (one at a time) narrow the list and combine with `q`; a cursor
+        belongs to its filter (pass `nextCursor` back with the same `category` or `kind`, as `GET /drops`' `kind`).
+        The first page (no `cursor`) carries `stats` and `filters` over the whole history, whatever the `q` or the
+        chip; later pages carry them as null. They are counts and sums only (no handle, mask or photo), on the
+        shared answer, and may be up to 10 s behind the items (the server keeps its own copy that long).
       security: []
       parameters:
         - name: cursor
@@ -2180,6 +2186,19 @@ paths:
         - name: q
           in: query
           schema: { type: string, minLength: 1, maxLength: 60 }
+        - name: category
+          in: query
+          required: false
+          schema: { $ref: "#/components/schemas/ProductCategory" }
+          description: >-
+            B37: only winners of drops whose product is a PRODUCT of this category. A business kit is under
+            `kind=kit` only, whatever its category (a game-zone kit, GAMING, is a Kits win), so no winner is under
+            two chips. Not with `kind` (422).
+        - name: kind
+          in: query
+          required: false
+          schema: { type: string, enum: [kit] }
+          description: B37, the Kits chip. Only winners of drops whose product is a KIT. Not with `category` (422).
       responses:
         "200":
           description: Page of winners
@@ -2187,15 +2206,56 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items, nextCursor]
+                required: [items, nextCursor, stats, filters]
                 additionalProperties: false
                 properties:
                   items: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Winner" } }
                   nextCursor: { type: [string, "null"] }
+                  stats:
+                    type: [object, "null"]
+                    required: [prizesWon, totalPrizeValueSantim, averageSpentSantim]
+                    additionalProperties: false
+                    description: >-
+                      B37, the stats row. Over every winner the list shows, ignoring `q`, `category` and `kind`
+                      (every first page carries the same figures), counting AWARDED and FULFILLED drops only (a
+                      FORFEITED prize reached nobody: it stays in `items` and in `filters`). Null below 10 such
+                      winners (the server's own threshold: hide the row) and on every page after the first.
+                    properties:
+                      prizesWon: { type: integer, minimum: 10, example: 126 }
+                      totalPrizeValueSantim:
+                        type: integer
+                        minimum: 0
+                        example: 410000000
+                        description: The sum of their `referencePriceSantim`; a null one is left out (still counted in `prizesWon`).
+                      averageSpentSantim:
+                        type: integer
+                        minimum: 0
+                        example: 4100
+                        description: >-
+                          The mean `winnerSpentSantim` (entry included) over the same drops, rounded to the nearest
+                          santim, half up.
+                  filters:
+                    type: [array, "null"]
+                    description: >-
+                      B37, the chips with their counts. Each counts the rows the list shows under it (AWARDED,
+                      FULFILLED and FORFEITED), ignoring `q` and the active chip; a kit counts under `kind: kit`
+                      only. Most first, ties in `ProductCategory`'s order then `kit`; chips with no winner are left
+                      out (`[]` with none). Labels are the app's copy (show an unknown category as OTHER's). On the
+                      first page; null on later pages.
+                    items:
+                      type: object
+                      description: Exactly one of `category` or `kind`.
+                      required: [count]
+                      additionalProperties: false
+                      properties:
+                        category: { $ref: "#/components/schemas/ProductCategory" }
+                        kind: { type: string, enum: [kit] }
+                        count: { type: integer, minimum: 1 }
         "422":
           description: >-
-            VALIDATION (a malformed cursor; a `q` longer than 60 characters, empty after trimming, or with a control
-            character: `errors[].loc` names the parameter)
+            VALIDATION (a malformed cursor, or one from another `category` or `kind`, or from none; a `q` longer
+            than 60 characters, empty after trimming, or with a control character; an unknown `category` or `kind`;
+            both `category` and `kind`, named as `kind`. `errors[].loc` names the parameter)
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
