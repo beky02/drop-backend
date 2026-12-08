@@ -24,35 +24,36 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 7 Dec 2026, main `90177a2` (contract 0.13.45, migration head 0028). B36 merged: the drop and kit pages'
-prize content. Staging runs 0.13.44 (redeployed 7 Dec); 0028 and the placeholder support link wait for your next
-redeploy (migrate first, between drops). M1 built: your AfroMessage test send left (B16b). M2: V14 / F11 builds on B26c. M3: B23f (the photo). Before
-paid production: B20e, P5, KYC.
+Updated 8 Dec 2026, main `6d7c009` (contract 0.13.45, migration head 0028). B37 finished on `task/B37` (contract
+0.13.46, no migration): `/winners` gains category/kit chips and the stats row; /pm merges it in chain mode. Staging
+runs 0.13.44; 0028, 0.13.46 and the placeholder support link wait for your next redeploy (migrate first, between
+drops). M1 built: your AfroMessage test send left (B16b). M2: V14 / F11 builds on B26c. M3: B23f (the photo).
 
-- **In flight:** B37 — winners stats and a category filter (task/B37, worktree b37-winners-stats-5c9733)
-- **Next:** [B37](B37/spec.md) — winners stats and a category filter (S, ~1–2 h; drop-frontend's request 028 for the
-  desktop Winners page). On your go.
-- **Then:** [B35](B35/spec.md) — Telegram sign-in (L, ~5–6 h + gates; split at its plan gate: the account and status
-  first, then the bot and webhook). On your go; [B32](B32/spec.md) on your go (drop-frontend's request 026); [B21j](B21j/spec.md) after your D1;
-  [B12h](B12h/spec.md) after B21j.
+- **In flight:** none (B37 finished, its merge is /pm's next step)
+- **Next:** [B35](B35/spec.md) part 1 — Telegram sign-in: the account link and status (L in all, ~5–6 h + gates;
+  split at its plan gate: the account and status first, then the bot and webhook). The owner's order; on your go.
+- **Then:** [B32](B32/spec.md) — close and cancel on the socket with no read per player (drop-frontend's 026), on your
+  go; [B21j](B21j/spec.md) — after your D1; [B12h](B12h/spec.md) after B21j.
 - **Alongside, own session:** [B12i](B12i/spec.md) criterion 1 — the placement's order checks in the invariants
   (S–M): no migration, contract or perf path, no file B35 touches (assumed); its gate runs after B35's.
 - **Not to pick yet:** [B23f](B23f/spec.md) — after the media answer. [B12e](B12e/spec.md) — your go for every perf
-  test (it would cover B33's, B34a's and B34b's owed perf too); [B12f](B12f/spec.md) after it; [B12g](B12g/spec.md) —
-  the timeout value; [B16f](B16f/spec.md) — until B12a or V14 reads delivery state.
-- **Your asks:** (1) Merge B36 (its review fixes weren't re-read: BACKLOG §1). (2) Redeploy staging with 0028:
-  migrate first, with no drop live or paused (staging's drops run 8–15 Dec evenings), then the code; /pm then adds
-  products with the new content, and drop-frontend ships F90b only once staging answers 0.13.45. (3) A quiet slot on AC
-  power for the owed gates and perf, B36's every perf test included. (4) Your go for B35 and B32; B21j's D1.
-  (5) Vercel's DROP_IMAGE_ORIGINS still lacks images.unsplash.com (the kit photos are blocked in the hosted app).
-  (6) Staging: the gateway's Health Check Path `/livez`?; B25e's deploy steps; the 4 Dec checks.
+  test (it would cover B33's, B34a's, B34b's and B36's owed perf, and gives `/winners` its index); [B12f](B12f/spec.md)
+  after it; [B12g](B12g/spec.md) — the timeout value; [B16f](B16f/spec.md) — until B12a or V14 reads delivery state.
+- **Your asks:** (1) B37's review fixes weren't re-read (BACKLOG §1), like B36's: say if you want a re-read before
+  the merge. (2) Pick for BACKLOG §4's `HTTP_STACK` row (B37 met its trigger): add `shared_reads.py` to
+  `tools/selection.py` plus a CLAUDE.md line, or narrow CLAUDE.md. (3) Redeploy staging: 0028 first, with no drop
+  live or paused (drops run 8–15 Dec evenings), then the code with 0.13.46; drop-frontend ships F90b and F100's stats
+  row once staging answers. (4) A quiet slot on AC power for the owed gates and perf (B36's every perf test covers
+  B37's). (5) Your go for B35 and B32; B21j's D1. (6) Vercel's DROP_IMAGE_ORIGINS lacks images.unsplash.com.
+  (7) Staging: the gateway's Health Check Path `/livez`?; B25e's deploy steps; the 4 Dec checks.
 - **Owed before launch:** §3 — demo: the owed gates (B21d…B31a, B25d–e, B26c, B27c, B12c–d, B16g, B28a, B28b, B33,
-  B34a, B34b, B36) and perf (B20b…B31a, B25d–e, B28b, B33, B34a, B34b and B36 every test), the timed entries (B25,
-  B30, B28b), full verify, rule 2/11, PRD; staging: the smoke checklist, the day-30 Postgres, 0017, 0020–0028; paid
-  production: B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12.
-- **Waiting on others:** drop-frontend: 0.13.45 for F90b, after B36's merge and staging's 0028; 0.13.43 with 0.13.44
-  at the start of F81 when you resume their side (not types-only); their 024 → `in-contract`; F75's merge. Your admin
-  UI design → V14's plan. AfroMessage's sender name → production SMS. The media host → B23f.
+  B34a, B34b, B36, B37) and perf (B20b…B31a, B25d–e, B28b, B33, B34a, B34b, B36 every test, B37), the timed entries
+  (B25, B30, B28b), full verify, rule 2/11, PRD; staging: the smoke checklist, the day-30 Postgres, 0017, 0020–0028,
+  0.13.46; paid production: B20e, KYC; pilot: B18 A/B, B21a knee; launch: B12.
+- **Waiting on others:** drop-frontend: 0.13.45 for F90b and 0.13.46 for F100 (after B37's merge and staging's
+  redeploy), their 027 and 028 → `in-contract`; 0.13.43 with 0.13.44 at the start of F81 (not types-only); their 024
+  → `in-contract`; F75's merge. Your admin UI design → V14's plan. AfroMessage's sender name → production SMS. The
+  media host → B23f.
 
 ## Parked
 
