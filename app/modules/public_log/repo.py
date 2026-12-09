@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from sqlalchemy import Row, text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -70,25 +70,60 @@ _MY_BIDS: Final = text("SELECT id FROM bids WHERE drop_id = :d AND user_id = :u"
 # The transaction's own statement time limit (B23a security review MINOR 2): `SET LOCAL` ends with the
 # snapshot's transaction, so the pooled connection keeps its own setting.
 _STATEMENT_TIMEOUT: Final = text("SELECT set_config('statement_timeout', :ms, true)")
-_WINNERS_HEAD: Final = (
-    "SELECT d.id, d.code, d.status, d.closed_at, p.name, p.images[1] AS image, p.image_small, "
-    "p.image_medium, p.reference_price_santim, p.category, p.kind, a.winner_user_id, b.handle, r.bids_used, "
-    "r.entry_fee_santim, r.spent_santim FROM drops d JOIN products p ON p.id = d.product_id "
+# B37: the FROM and WHERE every winners read shares, so the chips count exactly the rows the list shows.
+_WINNERS_FROM: Final = (
+    "FROM drops d JOIN products p ON p.id = d.product_id "
     "JOIN awards a ON a.drop_id = d.id "
     "JOIN bids b ON b.id = a.winning_bid_id AND b.drop_id = a.drop_id AND b.user_id = a.winner_user_id "
     "JOIN registrations r ON r.drop_id = a.drop_id AND r.user_id = a.winner_user_id "
     "WHERE d.status IN ('AWARDED', 'FULFILLED', 'FORFEITED') AND cardinality(p.images) > 0 "
     "AND d.closed_at IS NOT NULL "
 )
+_WINNERS_HEAD: Final = (
+    "SELECT d.id, d.code, d.status, d.closed_at, p.name, p.images[1] AS image, p.image_small, "
+    "p.image_medium, p.reference_price_santim, p.category, p.kind, a.winner_user_id, b.handle, r.bids_used, "
+    "r.entry_fee_santim, r.spent_santim " + _WINNERS_FROM
+)
 _WINNERS_AFTER: Final = "AND (d.closed_at, d.id) < (:after_closed, :after_id) "
 _WINNERS_Q: Final = "AND (p.name ILIKE :pattern ESCAPE '\\' OR d.code = :code) "
-_WINNERS_TAIL: Final = "ORDER BY d.closed_at DESC, d.id DESC LIMIT :n"
-_WINNERS: Final = {
-    (False, False): text(_WINNERS_HEAD + _WINNERS_TAIL),
-    (True, False): text(_WINNERS_HEAD + _WINNERS_AFTER + _WINNERS_TAIL),
-    (False, True): text(_WINNERS_HEAD + _WINNERS_Q + _WINNERS_TAIL),
-    (True, True): text(_WINNERS_HEAD + _WINNERS_AFTER + _WINNERS_Q + _WINNERS_TAIL),
+# B37: one chip at a time. A kit is under the Kits chip only, never under its category (a game-zone kit is
+# GAMING), so no winner is counted under two chips.
+_WINNERS_FILTER: Final = {
+    None: "",
+    "kind": "AND p.kind = 'KIT' ",
+    "category": "AND p.kind = 'PRODUCT' AND p.category = :category ",
 }
+_WINNERS_TAIL: Final = "ORDER BY d.closed_at DESC, d.id DESC LIMIT :n"
+WinnersFilter = tuple[Literal["category", "kind"], str] | None
+# Twelve fixed statements (with or without the cursor, with or without `q`, no filter / kind / category).
+_WINNERS: Final = {
+    (after, search, chip): text(
+        _WINNERS_HEAD
+        + (_WINNERS_AFTER if after else "")
+        + (_WINNERS_Q if search else "")
+        + _WINNERS_FILTER[chip]
+        + _WINNERS_TAIL
+    )
+    for after in (False, True)
+    for search in (False, True)
+    for chip in _WINNERS_FILTER
+}
+# B37: the first page's chips and stats, one statement over the same rows, ignoring `q` and the filter: per
+# (kind, category), the rows shown (AWARDED, FULFILLED, FORFEITED) and, over AWARDED and FULFILLED only (the
+# owner: "Awarded + delivered only"), how many, their reference prices (a null one left out) and the winners'
+# entries and bid fees (summed apart: `gross_spend` stays the one formula). The sums are cast to bigint, so
+# they come back as `int`, never a Decimal (rule 1). A sequential pass over the won drops, as the list's sort
+# already is (plan §5).
+_DELIVERED: Final = "FILTER (WHERE d.status IN ('AWARDED', 'FULFILLED'))"
+_WINNER_GROUPS: Final = text(
+    "SELECT p.kind, p.category, count(*) AS shown, "
+    f"count(*) {_DELIVERED} AS won, "
+    f"CAST(coalesce(sum(p.reference_price_santim) {_DELIVERED}, 0) AS bigint) AS value_santim, "
+    f"CAST(coalesce(sum(r.entry_fee_santim) {_DELIVERED}, 0) AS bigint) AS entry_santim, "
+    f"CAST(coalesce(sum(r.spent_santim) {_DELIVERED}, 0) AS bigint) AS spent_santim "
+    + _WINNERS_FROM
+    + "GROUP BY p.kind, p.category"
+)
 
 
 async def public_drop(conn: AsyncConnection, drop_id: uuid.UUID) -> Row[Any] | None:
@@ -140,16 +175,25 @@ async def winners(
     after: tuple[datetime, uuid.UUID] | None,
     search: tuple[str, str | None] | None,
     limit: int,
+    chip: WinnersFilter = None,
 ) -> list[Row[Any]]:
     """At most `limit` won drops, newest `closed_at` first, after the `(closed_at, id)` keyset position; with
-    `search` = (an ILIKE pattern of the product name, the canonical code or None), those matching either."""
+    `search` = (an ILIKE pattern of the product name, the canonical code or None), those matching either; with
+    `chip` (B37) = ("kind", "kit") the kits only, ("category", X) the PRODUCTs of category X only."""
     params: dict[str, Any] = {"n": limit}
     if after is not None:
         params |= {"after_closed": after[0], "after_id": after[1]}
     if search is not None:
         params |= {"pattern": search[0], "code": search[1]}
-    statement = _WINNERS[(after is not None, search is not None)]
+    if chip is not None and chip[0] == "category":
+        params["category"] = chip[1]
+    statement = _WINNERS[(after is not None, search is not None, None if chip is None else chip[0])]
     return list((await conn.execute(statement, params)).all())
+
+
+async def winner_groups(conn: AsyncConnection) -> list[Row[Any]]:
+    """B37: every won drop the list shows, counted per (kind, category) (`_WINNER_GROUPS`)."""
+    return list((await conn.execute(_WINNER_GROUPS)).all())
 
 
 # ------------------------------------------------------------------ daily roots (plan §2.2)

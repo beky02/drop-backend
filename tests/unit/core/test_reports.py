@@ -12,10 +12,36 @@ from app.core.reports import (
     addis_month_bounds,
     addis_month_bounds_at,
     funding_ratio_x10000,
+    mean_half_up,
     month_days,
     share_bp,
     top_share_bp,
 )
+
+
+@pytest.mark.parametrize(
+    ("total", "count", "expected"),
+    [
+        (0, 1, 0),
+        (9, 1, 9),
+        (5, 2, 3),  # 2.5 → 3: half up
+        (15, 10, 2),  # 1.5 → 2
+        (14, 10, 1),  # 1.4 → 1
+        (25, 10, 3),  # 2.5 → 3
+        (7, 3, 2),  # 2.33 → 2
+        (8, 3, 3),  # 2.67 → 3
+        (10**15 + 5, 10, 10**14 + 1),  # 1e14 + 0.5 → up, exact past a float's 53 bits
+    ],
+)
+def test_mean_half_up(total: int, count: int, expected: int) -> None:
+    """B37: `averageSpentSantim`, the .5 case rounding up."""
+    assert mean_half_up(total, count) == expected
+
+
+@pytest.mark.parametrize(("total", "count"), [(-1, 2), (5, 0), (5, -1), (1.5, 2), (5, True), ("5", 2)])
+def test_mean_half_up_refuses(total: object, count: object) -> None:
+    with pytest.raises((ValueError, TypeError)):
+        mean_half_up(total, count)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

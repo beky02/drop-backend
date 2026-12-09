@@ -1,6 +1,6 @@
 # B37 — Winners: stats and a category filter
 
-**Status:** proposed 8 Dec 2026 by /pm. drop-frontend's PM asked for it for the owner's desktop Winners page (F100,
+**Status:** built 8 Dec 2026 on `task/B37` (contract 0.13.46; report `report.md`). Proposed 8 Dec 2026 by /pm. drop-frontend's PM asked for it for the owner's desktop Winners page (F100,
 the boards "Winners · guest" and "Winners"). /pm proposed the shape on 8 Dec. Their contract request is
 `../drop-frontend/docs/contract-requests/028-winners-stats-and-category-filter.md` (their main, 8 Dec), which uses
 that shape unchanged. Match it, and list any difference in `plan.md`.

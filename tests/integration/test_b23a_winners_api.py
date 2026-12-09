@@ -5,6 +5,7 @@ off (no flow makes them in a test yet); the code under test only reads. Plan §2
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import uuid
 from collections.abc import AsyncIterator
@@ -14,6 +15,7 @@ from typing import Any
 import pytest
 from sqlalchemy import text
 
+from app.core.reports import mean_half_up
 from app.modules.public_log import repo, service
 from app.shared.db import db_now_ms, snapshot, tx
 from tests._api import ApiRig
@@ -72,7 +74,7 @@ async def _winners(rig: ApiRig, headers: dict[str, str] | None = None, **params:
     resp = await rig.client.get("/v1/winners", params=params, headers=headers or {})
     assert resp.status_code == 200, resp.text
     body: dict[str, Any] = resp.json()
-    assert set(body) == {"items", "nextCursor"}
+    assert set(body) == {"items", "nextCursor", "stats", "filters"}  # B37: always sent
     for item in body["items"]:
         assert set(item) == FIELDS
     return body
@@ -378,13 +380,20 @@ async def test_authorization_ignored(rig: ApiRig) -> None:
         {"q": "a\x00b"},
         {"q": "a\x1fb"},
         {"q": "x" * 61},
+        {"category": "SHOES"},  # B37: not a `ProductCategory`
+        {"category": "phone"},
+        {"kind": "KIT"},  # B37: only `kit`
+        {"kind": "product"},
+        {"category": "PHONE", "kind": "kit"},  # B37: one chip at a time; `loc` names `kind`
+        {"kind": "kit", "category": "PHONE"},
     ],
 )
 async def test_bad_params_422(rig: ApiRig, params: dict[str, str]) -> None:
     resp = await rig.client.get("/v1/winners", params=params)
     body = resp.json()
     assert (resp.status_code, body["code"]) == (422, "VALIDATION"), resp.text
-    assert [e["loc"] for e in body["errors"]] == [["query", next(iter(params))]]
+    named = "kind" if set(params) == {"category", "kind"} else next(iter(params))
+    assert [e["loc"] for e in body["errors"]] == [["query", named]]
 
 
 async def test_winners_are_capped(rig: ApiRig) -> None:
@@ -433,3 +442,197 @@ async def test_a_slow_read_is_503(rig: ApiRig, monkeypatch: pytest.MonkeyPatch) 
     async with rig.engine.connect() as conn:
         assert (await conn.execute(text("SHOW statement_timeout"))).scalar_one() == "0"
     assert len((await _winners(rig))["items"]) == 1
+
+
+# ------------------------------------------------------------------ B37: the chips, the stats row
+KIT_ITEMS = [{"qty": 1, "name": "PS5 console"}, {"qty": 2, "name": "Controller"}]
+
+
+async def _won_with(rig: ApiRig, *products: dict[str, Any]) -> list[Awarded]:
+    """One AWARDED drop per product (`insert_product`'s keyword arguments), in the given order."""
+    ids = []
+    async with tx(rig.engine) as conn:
+        for i, cols in enumerate(products):
+            ids.append(await insert_product(conn, **({"name": f"Prize {i}"} | cols)))
+    return list(
+        await asyncio.gather(
+            *(awarded_drop(rig, prefix=f"C{i}", product_id=pid) for i, pid in enumerate(ids))
+        )
+    )
+
+
+def _fresh_overview(rig: ApiRig) -> None:
+    """The process's 10 s copy of the stats and chips (plan D1), made to count on every read here."""
+    app = getattr(rig.client, "_transport").app  # noqa: B009 - the in-process app behind the test client
+    app.state.winners_overview = service.OverviewCopy(ttl_s=0)
+
+
+async def test_b37_filters_kind_and_category(rig: ApiRig) -> None:
+    """`kind=kit` is the kits only; `category=X` the PRODUCTs of X only: a GAMING kit is under Kits, never
+    under GAMING. The chips count the whole list whatever the filter, most first, ties in the contract's
+    order; no stats row below 10 winners."""
+    phone_a, phone_b, tv, kit, gaming = await _won_with(
+        rig,
+        {"category": "PHONE"},
+        {"category": "PHONE"},
+        {"category": "TV"},
+        {"category": "GAMING", "kind": "KIT", "items": KIT_ITEMS},
+        {"category": "GAMING"},
+    )
+    chips = [
+        {"category": "PHONE", "count": 2},
+        {"category": "TV", "count": 1},
+        {"category": "GAMING", "count": 1},
+        {"kind": "kit", "count": 1},
+    ]
+    every = await _winners(rig)
+    assert len(every["items"]) == 5 and every["filters"] == chips and every["stats"] is None
+    kits = await _winners(rig, kind="kit")
+    assert _ids(kits) == [str(kit.drop_id)] and kits["items"][0]["kind"] == "KIT"
+    assert kits["filters"] == chips and kits["stats"] is None
+    assert _ids(await _winners(rig, category="GAMING")) == [str(gaming.drop_id)]
+    assert set(_ids(await _winners(rig, category="PHONE"))) == {str(phone_a.drop_id), str(phone_b.drop_id)}
+    assert _ids(await _winners(rig, category="TV")) == [str(tv.drop_id)]
+    nothing = await _winners(rig, category="APPLIANCE")
+    assert nothing["items"] == [] and nothing["filters"] == chips and nothing["nextCursor"] is None
+
+
+async def test_b37_filters_page_and_combine_with_q(rig: ApiRig) -> None:
+    """A chip pages with its own cursor (as `/drops`' `kind`) and combines with `q`; its cursor with another
+    chip, or with none, is 422; later pages carry `stats` and `filters` as null."""
+    await _won_with(
+        rig,
+        {"category": "PHONE", "name": "Galaxy A"},
+        {"category": "PHONE", "name": "Galaxy B"},
+        {"category": "PHONE", "name": "Nokia C"},
+        {"category": "TV", "name": "Galaxy TV"},
+    )
+    phones = _ids(await _winners(rig, category="PHONE"))
+    assert len(phones) == 3
+    seen: list[str] = []
+    after = None
+    while True:
+        async with snapshot(rig.engine) as conn:
+            page = await service.winners(conn, after=after, chip=("category", "PHONE"), limit=1)
+        seen += _ids(page)
+        if page["nextCursor"] is None:
+            break
+        cursor = page["nextCursor"]
+        later = await _winners(rig, cursor=cursor, category="PHONE")
+        assert _ids(later) == phones[len(seen) :]
+        assert later["stats"] is None and later["filters"] is None
+        for wrong in ({}, {"kind": "kit"}, {"category": "TV"}):
+            resp = await rig.client.get("/v1/winners", params={"cursor": cursor, **wrong})
+            assert resp.status_code == 422, resp.text
+            assert [e["loc"] for e in resp.json()["errors"]] == [["query", "cursor"]]
+        after = service.decode_winners_cursor(cursor, ("category", "PHONE"))
+    assert seen == phones
+    galaxy_phones = await _winners(rig, category="PHONE", q="galaxy")
+    assert {i["productName"] for i in galaxy_phones["items"]} == {"Galaxy A", "Galaxy B"}
+    assert galaxy_phones["filters"] == [{"category": "PHONE", "count": 3}, {"category": "TV", "count": 1}]
+    # an unfiltered cursor (every cursor before 0.13.46) still pages the unfiltered list
+    async with snapshot(rig.engine) as conn:
+        first = await service.winners(conn, limit=1)
+    assert len((await _winners(rig, cursor=first["nextCursor"]))["items"]) == 3
+
+
+async def test_b37_stats_and_filters_over_the_list(rig: ApiRig, clean_db: DbUrls) -> None:
+    """The stats row: AWARDED and FULFILLED only ("Awarded + delivered only"), a null reference price left
+    out of the total, the mean spend half up; null at 9 such winners, set at 10. FORFEITED wins stay in the
+    list and the chips. A broken award is in neither. Every first page carries the same figures."""
+    drops = await _many(rig, 13)
+    fulfilled, unpriced, forfeited_a, forfeited_b, broken = drops[:5]
+    await _set_status(clean_db, fulfilled.drop_id, "FULFILLED")
+    await _set_status(clean_db, forfeited_a.drop_id, "FORFEITED")
+    await _set_status(clean_db, forfeited_b.drop_id, "FORFEITED")
+    await _set_product(clean_db, unpriced.drop_id, reference_price_santim=None)
+    await superuser_sql(
+        clean_db.admin,
+        "DELETE FROM registrations WHERE drop_id = :d AND user_id = :u",
+        {"d": broken.drop_id, "u": broken.winner.user_id},
+    )
+    _fresh_overview(rig)
+
+    async def check(forfeited: set[str]) -> dict[str, Any]:
+        body = await _winners(rig)
+        items = body["items"]
+        assert len(items) == 12 and str(broken.drop_id) not in _ids(body)
+        assert body["filters"] == [{"category": "PHONE", "count": 12}]  # forfeited ones counted
+        delivered = [i for i in items if i["dropId"] not in forfeited]
+        if len(delivered) < 10:
+            assert body["stats"] is None
+            return body
+        assert body["stats"] == {
+            "prizesWon": len(delivered),
+            "totalPrizeValueSantim": sum(i["referencePriceSantim"] or 0 for i in delivered),
+            "averageSpentSantim": mean_half_up(
+                sum(i["winnerSpentSantim"] for i in delivered), len(delivered)
+            ),
+        }
+        assert all(type(v) is int for v in body["stats"].values())  # never a Decimal or a float
+        return body
+
+    gone = {str(forfeited_a.drop_id), str(forfeited_b.drop_id)}
+    body = await check(gone)  # 12 listed, 2 forfeited: 10 won
+    assert body["stats"] is not None and body["stats"]["prizesWon"] == 10
+    unpriced_item = next(i for i in body["items"] if i["dropId"] == str(unpriced.drop_id))
+    assert unpriced_item["referencePriceSantim"] is None
+    # the same figures on every first page, whatever `q` or the chip
+    for name, value in (("q", "nothing-like-it"), ("category", "TV"), ("kind", "kit")):
+        other = await _winners(rig, None, **{name: value})
+        assert (other["stats"], other["filters"]) == (body["stats"], body["filters"])
+    await _set_status(clean_db, drops[5].drop_id, "FORFEITED")
+    assert (await check(gone | {str(drops[5].drop_id)}))["stats"] is None  # 9 won: no stats row
+
+
+async def test_b37_overview_is_kept_ten_seconds(rig: ApiRig, clean_db: DbUrls) -> None:
+    """Plan D1: the process keeps the first page's stats and chips (`app.state.winners_overview`, made on the
+    first read), so a product changed to a kit shows in the items at once and in the chips only once the copy
+    is recounted."""
+    won = await awarded_drop(rig)
+    first = await _winners(rig)
+    app = getattr(rig.client, "_transport").app  # noqa: B009 - the in-process app behind the test client
+    assert isinstance(app.state.winners_overview, service.OverviewCopy)
+    await _set_product(clean_db, won.drop_id, kind="KIT", items=json.dumps(KIT_ITEMS))
+    kept = await _winners(rig)
+    assert kept["items"][0]["kind"] == "KIT" and kept["filters"] == first["filters"]
+    _fresh_overview(rig)
+    assert (await _winners(rig))["filters"] == [{"kind": "kit", "count": 1}]
+
+
+async def test_b37_filtered_pages_are_shared(clean_db: DbUrls, telebirr_keys: KeySet, redis_url: str) -> None:
+    """A chip's anonymous first page is a shared answer like any other (`category` and `kind` are keys): the
+    same `Cache-Control`, kept and replayed, its own entry; with a mask it is never shared (B31 D4)."""
+    async with log_rig(clean_db, telebirr_keys, redis_url, public_read_cache_bytes=1_000_000) as rig:
+        await _won_with(rig, {"category": "PHONE"}, {"category": "GAMING", "kind": "KIT", "items": KIT_ITEMS})
+        for params in ({"kind": "kit"}, {"category": "PHONE"}, {"category": "PHONE", "q": "prize"}):
+            first = await rig.client.get("/v1/winners", params=params)
+            again = await rig.client.get("/v1/winners", params=params)
+            assert first.headers["cache-control"] == "public, max-age=0, s-maxage=10", params
+            assert "age" not in first.headers and "age" in again.headers, params
+            assert again.json() == first.json()
+        kit_page = (await rig.client.get("/v1/winners", params={"kind": "kit"})).json()
+        phone_page = (await rig.client.get("/v1/winners", params={"category": "PHONE"})).json()
+        assert _ids(kit_page) != _ids(phone_page)
+
+
+async def test_b37_a_slow_count_keeps_the_page(rig: ApiRig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Security MINOR 1: the stats and chips' count past the read's time limit is rolled back to its
+    savepoint; the page keeps its items (200) with `stats` and `filters` null, and the process doesn't recount
+    for 10 s."""
+    await awarded_drop(rig)
+    real = repo.winner_groups
+    counted = 0
+
+    async def slow(conn: Any) -> Any:
+        nonlocal counted
+        counted += 1
+        await conn.execute(text("SELECT set_config('statement_timeout', '1', true)"))
+        await conn.execute(text("SELECT pg_sleep(0.2)"))
+        return await real(conn)
+
+    monkeypatch.setattr(repo, "winner_groups", slow)
+    for _ in range(2):
+        body = await _winners(rig)
+        assert len(body["items"]) == 1 and (body["stats"], body["filters"]) == (None, None)
+    assert counted == 1

@@ -38,6 +38,15 @@ def funding_ratio_x10000(fees_santim: int, cost_santim: int) -> int:
     return _half_up(fees * FULL_BP, cost)
 
 
+def mean_half_up(total: int, count: int) -> int:
+    """total ÷ count rounded to the nearest integer, half up, in integer arithmetic (B37: `/winners`'
+    `averageSpentSantim`, rule 1: never a float). total ≥ 0, count > 0."""
+    total, count = require_int(total, "total"), require_int(count, "count")
+    if total < 0 or count <= 0:
+        raise ValueError("a mean needs total >= 0 and count > 0")
+    return _half_up(total, count)
+
+
 def top_share_bp(spends: Sequence[int], percent: int) -> tuple[int, int]:
     """(k, share): the top k = ceil(n × percent / 100) spenders and their share of the total, in basis
     points (PRD §7.2: "what share of revenue comes from the top 5 % of spenders"). Every spend is a positive

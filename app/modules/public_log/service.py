@@ -13,12 +13,13 @@ import binascii
 import csv
 import io
 import json
+import time
 import unicodedata
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, get_args
 
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -29,10 +30,11 @@ from app.core.drop_codes import parse as parse_code
 from app.core.fees import gross_spend  # B22b: moved to app/core (one formula with My drops)
 from app.core.hashchain import ChainRow, daily_root, iso_ms, verify_chain
 from app.core.limits import addis_date
-from app.core.money import Santim
-from app.core.reports import addis_day_bounds
-from app.modules.drops.interface import get_public_by_code
+from app.core.money import Santim, require_int
+from app.core.reports import addis_day_bounds, mean_half_up
+from app.modules.drops.interface import ProductCategory, get_public_by_code
 from app.modules.public_log import repo, share_page
+from app.modules.public_log.repo import WinnersFilter
 from app.modules.public_log.share_page import SharedDrop
 from app.modules.registrations.interface import counts, registered_among
 from app.modules.users.interface import public_identities
@@ -321,30 +323,52 @@ def _invalid(name: str, msg: str, kind: str) -> ProblemError:
     )
 
 
-def encode_winners_cursor(closed_at: datetime, drop_id: uuid.UUID) -> str:
+def _chip_token(chip: WinnersFilter) -> str | None:
+    """B37: the filter as the cursor spells it (`kind:kit`, `category:PHONE`), None without one."""
+    return None if chip is None else f"{chip[0]}:{chip[1]}"
+
+
+def encode_winners_cursor(closed_at: datetime, drop_id: uuid.UUID, chip: WinnersFilter = None) -> str:
     """The page's last item as an opaque keyset position. `closed_at` is millisecond-aligned (the closer sets
-    it so), so the position is exact."""
-    raw = json.dumps({"c": to_ms(closed_at), "i": str(drop_id)}, separators=(",", ":"))
+    it so), so the position is exact. B37: a filtered page's cursor carries its filter (`f`); an unfiltered
+    one writes none, as every cursor before 0.13.46 did, so those keep paging."""
+    data: dict[str, Any] = {"c": to_ms(closed_at), "i": str(drop_id)}
+    if (token := _chip_token(chip)) is not None:
+        data["f"] = token
+    raw = json.dumps(data, separators=(",", ":"))
     return base64.urlsafe_b64encode(raw.encode()).rstrip(b"=").decode("ascii")
 
 
-def decode_winners_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
+def decode_winners_cursor(cursor: str, chip: WinnersFilter = None) -> tuple[datetime, uuid.UUID]:
     """The keyset position, or 422 `VALIDATION` (`loc: [query, cursor]`) for anything this server didn't
-    make."""
+    make, or (B37) a cursor of another filter or of none: its `f` must be this request's, absent without one
+    (as `/drops`' `kind`)."""
+    bad = _invalid("cursor", "cursor is malformed or from another category or kind", "cursor")
     if len(cursor) > CURSOR_MAX_LEN:
-        raise _invalid("cursor", "cursor is malformed", "cursor")
+        raise bad
     try:
         data = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-        if not isinstance(data, dict) or set(data) != {"c", "i"} or type(data["c"]) is not int:
+        if not isinstance(data, dict) or set(data) - {"f"} != {"c", "i"} or type(data["c"]) is not int:
             raise ValueError("cursor fields")
         if not 0 <= data["c"] <= _CURSOR_MS_MAX or type(data["i"]) is not str:
             raise ValueError("cursor values")
+        if data.get("f") != _chip_token(chip):
+            raise ValueError("cursor from another filter")
         decoded = from_ms(data["c"]), uuid.UUID(data["i"])
     except (ValueError, TypeError, OverflowError, binascii.Error, UnicodeDecodeError):
-        raise _invalid("cursor", "cursor is malformed", "cursor") from None
-    if encode_winners_cursor(*decoded) != cursor:  # only this server's own spelling (security review NIT 1)
-        raise _invalid("cursor", "cursor is malformed", "cursor")
+        raise bad from None
+    if encode_winners_cursor(*decoded, chip) != cursor:  # only this server's own spelling (security NIT 1)
+        raise bad
     return decoded
+
+
+def winners_chip(category: str | None, kind: str | None) -> WinnersFilter:
+    """B37: the one chip of a request, or 422 `VALIDATION` (`loc: [query, kind]`) for both."""
+    if category is not None and kind is not None:
+        raise _invalid("kind", "category and kind are one filter at a time: send one", "one_filter")
+    if kind is not None:
+        return ("kind", kind)
+    return None if category is None else ("category", category)
 
 
 def winners_search(q: str) -> tuple[str, str | None]:
@@ -385,11 +409,90 @@ def _winner_item(row: Any, mask: str | None, registered_count: int) -> dict[str,
     }
 
 
+# B37: the stats row and the chips (`stats`, `filters`) of the first page
+STATS_MIN_WINNERS: Final = 10  # the owner (8 Dec 2026): "From 10 winners"; null below
+OVERVIEW_TTL_S: Final = 10.0  # as `/winners`' shared answer's N (`shared_reads.SHARED_READS`)
+_CHIP_ORDER: Final[dict[tuple[str, str], int]] = {
+    **{("category", c): i for i, c in enumerate(get_args(ProductCategory))},
+    ("kind", "kit"): len(get_args(ProductCategory)),
+}  # ties: the contract's `ProductCategory` order, then `kit` (plan D3)
+Overview = tuple[dict[str, int] | None, list[dict[str, Any]] | None]
+
+
+def winners_overview(groups: list[Any]) -> Overview:
+    """(`stats`, `filters`) from `repo.winner_groups`' rows (per kind and category: `shown`, `won`,
+    `value_santim`, `entry_santim`, `spent_santim`). Chips count every row shown, a kit under `kind` only;
+    most first, ties in `_CHIP_ORDER`, zeros left out. Stats count the AWARDED and FULFILLED rows (`won`),
+    null below `STATS_MIN_WINNERS`; the average is `gross_spend` of the sums ÷ `won`, half up (rule 1)."""
+    chips: dict[tuple[str, str], int] = {}
+    won = value = entry = spent = 0
+    for g in groups:
+        key = ("kind", "kit") if g.kind == "KIT" else ("category", g.category)
+        # require_int, never int(): a lost bigint cast (a Decimal from `sum`) fails loudly (money NIT 1)
+        chips[key] = chips.get(key, 0) + require_int(g.shown, "shown")
+        won += require_int(g.won, "won")
+        value += require_int(g.value_santim, "value_santim")
+        entry += require_int(g.entry_santim, "entry_santim")
+        spent += require_int(g.spent_santim, "spent_santim")
+    filters = [
+        {name: chip, "count": count}
+        for (name, chip), count in sorted(
+            chips.items(), key=lambda kc: (-kc[1], _CHIP_ORDER.get(kc[0], len(_CHIP_ORDER)), kc[0][1])
+        )
+        if count > 0
+    ]
+    if won < STATS_MIN_WINNERS:
+        return None, filters
+    stats = {
+        "prizesWon": won,
+        "totalPrizeValueSantim": value,
+        "averageSpentSantim": mean_half_up(gross_spend(entry, spent), won),
+    }
+    return stats, filters
+
+
+class OverviewCopy:
+    """B37 (plan D1): this process's copy of the first page's (`stats`, `filters`), kept `ttl_s` seconds so a
+    first page that isn't shared (`q`, an Authorization header, a mask) doesn't recount. Read and filled
+    inside the caller's snapshot; concurrent misses each count (one cheap statement), and an older count never
+    replaces a newer one. The count runs in a savepoint: past the read's time limit (57014; security review
+    MINOR 1) the page keeps its items with both null (the contract's "couldn't count in time"; never an older
+    copy: contract review MAJOR 1), and nobody recounts for `ttl_s`, so a slow count can't hold the cap on
+    every first page. No clock but the one given."""
+
+    def __init__(self, ttl_s: float = OVERVIEW_TTL_S, clock: Callable[[], float] = time.monotonic) -> None:
+        self._ttl_s, self._clock = ttl_s, clock
+        self._kept: tuple[float, Overview] | None = None
+        self._failed_at: float | None = None
+
+    async def get(self, conn: AsyncConnection) -> Overview:
+        now = self._clock()
+        if self._kept is not None and now - self._kept[0] < self._ttl_s:
+            return self._kept[1]
+        if self._failed_at is not None and now - self._failed_at < self._ttl_s:
+            return None, None
+        try:
+            async with conn.begin_nested():
+                groups = await repo.winner_groups(conn)
+        except DBAPIError as exc:
+            if sqlstate_of(exc) != QUERY_CANCELED:
+                raise
+            self._failed_at = now
+            log.warning("winners_overview_timed_out")
+            return None, None
+        overview = winners_overview(groups)
+        if self._kept is None or now >= self._kept[0]:  # security NIT 3: never older over newer
+            self._kept, self._failed_at = (now, overview), None
+        return overview
+
+
 async def winners(
     conn: AsyncConnection,
     *,
     after: tuple[datetime, uuid.UUID] | None = None,
     search: tuple[str, str | None] | None = None,
+    chip: WinnersFilter = None,
+    overview: OverviewCopy | None = None,
     limit: int = WINNERS_PAGE,
 ) -> dict[str, Any]:
     """`GET /winners`' page: `Winner` items newest `closedAt` first and the next cursor (null on the last
@@ -397,11 +500,13 @@ async def winners(
     entry fee, so entry + the bid fees = `winnerSpentSantim`); the drop's ACTIVE registrations (B33, as the
     drop lists count them: `registrations.counts`, batched); the mask is read now through `public_identities`
     (the winner's current opt-in, rule 11); never a photo yet (B23f); `deliveryStatus` from the drop's status
-    (B23c, request 022)."""
+    (B23c, request 022). B37: `chip` narrows the items (its cursor carries it); the first page (no `after`)
+    carries `stats` and `filters` over the whole list, from `overview` (a fresh count without one), later
+    pages null."""
     if not 1 <= limit <= WINNERS_PAGE:
         raise ValueError("1 <= limit <= 20")
     await repo.limit_statements(conn, WINNERS_STATEMENT_TIMEOUT_MS)
-    rows = await repo.winners(conn, after=after, search=search, limit=limit + 1)
+    rows = await repo.winners(conn, after=after, search=search, limit=limit + 1, chip=chip)
     page = rows[:limit]
     masks = await public_identities(conn, (r.winner_user_id for r in page))
     registered = await counts(conn, [r.id for r in page])  # B33: one batched count, in this snapshot
@@ -414,9 +519,15 @@ async def winners(
         for r in page
     ]
     last = page[-1] if len(rows) > limit else None
+    stats: dict[str, int] | None = None
+    filters: list[dict[str, Any]] | None = None
+    if after is None:
+        stats, filters = await (overview or OverviewCopy(ttl_s=0)).get(conn)
     return {
         "items": items,
-        "nextCursor": None if last is None else encode_winners_cursor(last.closed_at, last.id),
+        "nextCursor": None if last is None else encode_winners_cursor(last.closed_at, last.id, chip),
+        "stats": stats,
+        "filters": filters,
     }
 
 

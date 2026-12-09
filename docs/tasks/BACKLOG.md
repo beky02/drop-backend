@@ -686,9 +686,21 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   claim): the task's related slow tests on `0a6e1e0` 754 passed (every B36 file; the contract response tests of B05,
   B19a, B29, B31, B33; the admin and drops API suites; migrations, db roles, invariants, B31's shared reads, join,
   share page, render predeploy); `make check` on `0a6e1e0` 5,427 passed, 1 skipped; mypy strict clean on the 22
-  changed files; contract drift OK. On `task/B36`, not merged; `make gate`, `make perf AB=main` and the full
+  changed files; contract drift OK. Merged `90177a2`; `make gate`, `make perf AB=main` and the full
   `make verify` owed (§3). No BLOCKER or MAJOR open. Left: security N1, contract NITs 5 and 8 (§4 No task yet),
   concurrency NIT 2 (§3's B36 perf row)
+- [ ] **B37** — reviews on `6f69a9a` (assumed: the report names no commit; the last one before the fixes):
+  contract-keeper 0 BLOCKER, 1 MAJOR, 2 MINOR, 3 NIT; security-privacy 0, 0, 2 MINOR, 4 NIT; ledger-money 0, 0, 0,
+  4 NIT; concurrency-clock not on the panel (no lock, deadline or database clock). Fixes `5d2ec8b` (money NITs 1–3:
+  `require_int` on the sums), `b051cc9` (security MINOR 1: the stats count in a savepoint, a timed-out count keeps
+  the page and nothing recounts for 10 s; NIT 3) and `953128f` (contract MAJOR 1: a timed-out count gives nulls,
+  never an old copy; MINORs 1–2: the CHANGELOG sync note, `oneOf` chips; every NIT; security NITs 1, 2, 4), **not
+  re-read by a reviewer**. Runs on battery (load ~5–6: no timing claim): `test_b23a_winners_api.py` 32 passed on
+  `953128f`; the related slow and contract files 575 passed, 1 skipped on `ed6f6ef`; all of `tests/contract`, the
+  B23a unit tests, `test_shared_reads.py`, `test_reports.py` green on `953128f`; `make check` green on `953128f`
+  (pass count not captured); contract drift OK. On `task/B37`, not merged; `make gate`, `make perf AB=main` and the
+  full `make verify` owed (§3). No BLOCKER or MAJOR open. Left: money NIT 4 (an odd-cent mean through SQL in the
+  integration test; the rounding is unit-tested; no row) — B37 report §3, §6
 ## 2. Waiting on someone outside this repo
 
 - [ ] The owner's admin UI design (3 Dec 2026, to drop-frontend: "do not worry about the admin for now, i will
@@ -1209,7 +1221,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   another poll); 410 → hide that poll's section at once (final). **Types and marks:** the path, `PollChoice`,
   `Me.openPollChoice`; marks unchanged. **Deploy:** the vote answers on staging only after the owner's redeploy with
   0026, 0027 and this server. /pm tells their PM at the merge — CHANGELOG 0.13.44, B34b report §1, §4 — F81 can build
-- [ ] drop-frontend syncs contract 0.13.45 (B36, on `task/B36` until the owner's merge; after B34b's 0.13.44; a patch,
+- [ ] drop-frontend syncs contract 0.13.45 (B36, merged `90177a2`; after B34b's 0.13.44; a patch,
   additive; answers their request 027, the shapes unchanged, the differences in B36 report §4). **Mini-app (F90b):**
   "About the prize", the key facts, highlights (PRODUCT), the kit rows' note, value and picture and "Total value",
   "Start your business" (KIT), "N joined in the last hour" (hidden under launch mode below `minPlayersToShow`),
@@ -1219,6 +1231,17 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   **Admin (V14):** `AdminProductCreate`'s new members and their 422s. **Deploy:** ship F90b only once staging answers
   0.13.45 (the owner's redeploy with 0028, §3); their 027 → `in-contract` at the merge. /pm tells their PM at the
   merge — CHANGELOG 0.13.45, B36 report §1, §4, §6 — blocks F90b
+- [ ] drop-frontend syncs contract 0.13.46 (B37, on `task/B37` until the owner's merge; after B36's 0.13.45; a patch,
+  additive; answers their request 028, with the 7 differences in B37 report §4: `category` returns PRODUCTs only, a
+  kit only under `kind=kit`; `stats` and `filters` required, null on later pages and on a rare first page whose
+  count timed out; half-up average; `filters` `[]` with no winners; a `oneOf` chip entry; the page stays 20).
+  **Not types-only:** a 0.13.45 validator refuses 0.13.46 answers, so every mock `GET /winners` 200 gains both
+  members; a cursor belongs to its chip (another chip's cursor is 422 `loc: cursor`); `category` + `kind` together is
+  422 `loc: [query, kind]`. **Mini-app (F100):** the stats row (hidden while `stats` is null), the chips from
+  `filters` (keep showing the URL's chip while `filters` lags), the URL following the chip. **Deploy:** ship F100's
+  stats and chips only once staging answers 0.13.46 (the owner's redeploy, §3; no migration); their 028 →
+  `in-contract` at the merge. /pm tells their PM at the merge — CHANGELOG 0.13.46, B37 report §1, §4, §7 — blocks
+  F100's stats row and chips
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -2028,16 +2051,16 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   Check: `SELECT has_any_column_privilege('drop_readonly', 'idempotency_keys', 'SELECT')` is false; with a poll open,
   vote once with a session (Postman or the app): 201 `{poll, choice}`, then `GET /v1/me` shows `openPollChoice` —
   B34b report §6 — at the next redeploy, before drop-frontend tests F81's vote on staging
-- [ ] **B36** (on `task/B36`, not merged): `make gate` owed at the owner's word (27 Nov 2026). Its dry run picks
+- [ ] **B36** (merged `90177a2`): `make gate` owed at the owner's word (27 Nov 2026). Its dry run picks
   nearly every slow test (`products` is named by many tests) and every perf test (B13d: 0028 is on `products`, in
-  `BID_TABLES`). Ran instead: §1's B36 row. Command after the merge: `make gate DIFF=<merge>^1..<merge>`, AC power,
+  `BID_TABLES`). Ran instead: §1's B36 row. Command: `make gate DIFF=90177a2^1..90177a2`, AC power,
   `make dev` stopped, alone. B36's tests also run in the owed full `make verify` (B18's row, the owner's word) — B36
   report §3, §6 — before the demo
-- [ ] **B36**: `make perf AB=main` **required, owed**, every perf test: 0028 is on `products` (`BID_TABLES`, B13d), and
+- [ ] **B36** (merged `90177a2`): `make perf AB=main` **required, owed**, every perf test: 0028 is on `products` (`BID_TABLES`, B13d), and
   `GET /drops/{id}` now reads `registeredCount` and `joinedLastHour` in one statement (`registrations.detail_counts`)
   instead of `counts`. With it, give the perf tests' products B36 content (assumed `tests/_drops.py`'s
-  `insert_product`) so the timed reads carry the new columns — B36 concurrency-clock NIT 2 (left). Command on main
-  after the merge: `make perf AB=<merge>^1`, AC power, `make dev` stopped, alone, after the gate — B36 report §3, §6 —
+  `insert_product`) so the timed reads carry the new columns — B36 concurrency-clock NIT 2 (left). Command on main:
+  `make perf AB=90177a2^1`, AC power, `make dev` stopped, alone, after the gate — B36 report §3, §6 —
   before the demo
 - [ ] **B36 at its staging deploy** (0.13.45, migration 0028): migrate first, between drops (0028 refuses with 55006
   while a drop is LIVE or PAUSED; `lock_timeout` 2 s; staging's drops run in the evenings, Addis, 8–15 Dec), then the
@@ -2047,6 +2070,22 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   script; products are add-only, so the content shows only on drops of the new products. Check: `GET /v1/drops/{id}`
   carries `joinedLastHour` and the five `Product` members — B36 report §6 — at the next redeploy, before drop-frontend
   ships F90b
+- [ ] **B37** (on `task/B37`, not merged): `make gate` owed at the owner's word (27 Nov 2026). No migration; the diff
+  reaches the `/winners` slow tests by the graph and the routes, plus whatever imports `app/shared/shared_reads.py`
+  (assumed wide: every request passes it; `DRY=1` not run). It selects no perf test (`tools/selection.py`'s
+  `HTTP_STACK` leaves out `shared_reads.py`, §4's row). Ran instead: §1's B37 row. Command after the merge:
+  `make gate DIFF=<merge>^1..<merge>`, AC power, `make dev` stopped, alone. B37's tests also run in the owed full
+  `make verify` (B18's row, the owner's word) — B37 report §6 — before the demo
+- [ ] **B37**: `make perf AB=main` **required by CLAUDE.md's wording, owed**: `app/shared/shared_reads.py` is one of
+  "`api.py` and its middlewares" (two names added to `/winners`' key parameters; no timing claimed). `make gate`
+  won't pick the perf tests (row above), so name them: the perf tests an `api.py` change selects (assumed: the
+  HTTP-stack perf tests). **Reusing the A/B:** B36's every-perf-test row run on main after B37's merge with
+  `AB=90177a2^1` covers both; a neutral result closes this row, otherwise `make perf AB=<merge>^1`. AC power,
+  `make dev` stopped, alone, after the gate — B37 report §5, §6 — before the demo
+- [ ] **B37 at its staging deploy** (0.13.46, no migration): the code only, any time (after B36's 0028 row above if
+  both go in one redeploy). Check: `GET /v1/winners` carries `stats` (null below 10 won drops) and `filters`;
+  `GET /v1/winners?kind=kit` pages only kits; `?category=PHONE&kind=kit` is 422 — B37 report §1, §7 — at the next
+  redeploy, before drop-frontend ships F100's stats row and chips
 - [ ] **Replace the placeholder support Telegram link before real users** (the owner, 7 Dec 2026, via drop-frontend's
   PM: "use dummy support telegram link for now"): `render.yaml` sets `SUPPORT_CHAT_URL` to
   `https://t.me/drop_support_placeholder`, which nobody at DROP owns (anyone could claim the handle and receive
@@ -2219,7 +2258,11 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   while CLAUDE.md calls "`app/entrypoints/api.py` and its middlewares" a perf path: a change to `shared_reads.py`
   alone selects no perf test. Add it to `HTTP_STACK` (and check `api.py`'s other middlewares against the list), or
   narrow CLAUDE.md to the listed files: the owner picks (CLAUDE.md is theirs) — B34a plan §8 conflict 1, report §6
-  — the next task that changes `tools/selection.py`, or before a task changes `shared_reads.py` without `api.py`
+  — the next task that changes `tools/selection.py`, or before a task changes `shared_reads.py` without `api.py`.
+  **Trigger met by B37** (8 Dec 2026: `shared_reads.py` changed, `api.py` not; its perf owed by hand, §3's B37 row;
+  B37 plan D4 left the pick to the owner, since `test_b13_gate.py::test_claude_md_names_make_gate_and_its_perf_paths`
+  ties every `HTTP_STACK` path to a CLAUDE.md line) — the owner's pick, before the next task that changes
+  `shared_reads.py`
 - [ ] A finer fallback rule for `pyproject.toml` (a `[tool.*]` table that isn't pytest's runs no slow test), if
   shared ground stays common: five of the last nine merges touched `tests/conftest.py` or `pyproject.toml`, and so
   would run every slow test — B13b report Follow-ups 5; the owner left it out of B13d (D3) and B13e (26 Nov 2026) —
@@ -2489,7 +2532,9 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   id DESC) WHERE status IN ('AWARDED','FULFILLED','FORFEITED')`, and a trigram index on `products.name` if search
   grows; a B12 load scenario for the Winners tab rush. `drops` is a bid-transaction table, so B13d's rule runs every
   perf test — B23a security-privacy MINOR 2's rest, plan §5, report Follow-ups 1 — B12e (in its migration, paid once with
-  the triggers' perf run), before the pilot
+  the triggers' perf run), before the pilot. B37 added a second pass over the same rows: the stats and chips count
+  (`_WINNER_GROUPS`, `app/modules/public_log/repo.py`, one per process per 10 s, 2 s limit); its `EXPLAIN` (2.0 ms
+  over 223 won drops, seq scans of `registrations` and `awards`) is in B37 report §2: the index should serve it too
 - [ ] An anonymous `GET /drops?status=results&kind=kit` page reads past every final product drop when kits are rare
   (the kind is tested on the joined product, B33 plan D7: no index); an unsigned cursor misses the 5 s shared copy,
   and `GET /drops` has no statement timeout. Options: copy `kind` onto `drops` at create with an index (a drops
@@ -2978,7 +3023,8 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   or a load run shows the vote's 503s
 - [ ] `_cap` (`app/modules/polls/router.py`) passes its own empty parameter set, not the cache entry's normalised
   parameters (B34a's code; equal today, since the read takes no query) — B34b security-privacy NIT 4 (left), report
-  §6 — the next task that changes the poll read or `app/shared/shared_reads.py`
+  §6 — the next task that changes the poll read or `app/shared/shared_reads.py` (B37 changed only `/winners`' key
+  parameters there and didn't take it)
 - [ ] `PollIdPath` is defined twice (`app/modules/polls/router.py`, `app/modules/admin/polls_router.py`): move it to
   `app/shared/schemas.py` — B34b contract-keeper NIT (left), report §4 — the next task that changes either router
 - [ ] The TDD has no polls section ("poll" there means the top-up polling; the PRD says nothing either). The sources
