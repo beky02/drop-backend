@@ -1,15 +1,15 @@
 """B38: each bid's clock over random honest histories (`app/core/bidlog.py`).
 
-A drop runs through `core.clock` as the services call it, on a database clock that never steps back: the start
-(`start_deadline`), bids (`bid_now` on the floor, `new_deadline`), pauses and resumes (`resume_deadline`). Steps
-include 0 ms (a bid or a pause in the previous one's millisecond: B15's floor edge), bids up to 1 ms before the
-deadline, pauses before the first bid, pauses longer than the time left, several pauses between two bids. The
-audit rows are written as `lifecycle.start_drop` / `_resume` write them (`deadlineAt`, `lastSeq`) and read back
-through `read_start_deadline` / `read_resumes`.
+A drop runs through `core.clock` as the services call it, on a database clock that never steps back: the
+start (`start_deadline`), bids (`bid_now` on the floor, `new_deadline`), pauses and resumes
+(`resume_deadline`). Steps include 0 ms (a bid or a pause in the previous one's millisecond: B15's floor
+edge), bids up to 1 ms before the deadline, pauses before the first bid, pauses longer than the time left,
+several pauses between two bids. The audit rows are written as `lifecycle.start_drop` / `_resume` write them
+(`deadlineAt`, `lastSeq`) and read back through `read_start_deadline` / `read_resumes`.
 
 For every bid, `clock_left_ms` is exactly the true deadline in force minus its time (never negative, so the
-pause used none of it), and `reset_s` is the clock right after it rounded up: the phase's reset whenever the reset
-set the deadline.
+pause used none of it), and `reset_s` is the clock right after it rounded up: the phase's reset whenever the
+reset set the deadline.
 """
 
 from __future__ import annotations
@@ -28,8 +28,8 @@ from app.core.clock import (
     elapsed_since_start_ms,
     from_ms,
     new_deadline,
-    resume_deadline,
     reset_seconds,
+    resume_deadline,
     start_deadline,
 )
 from app.core.hashchain import iso_ms
@@ -65,10 +65,10 @@ def histories(draw: st.DrawFn) -> History:
     for _ in range(draw(st.integers(1, 40))):
         if paused_at is None:
             kind = draw(st.sampled_from(["bid", "bid", "pause"]))
-            # per-mille of the time left: 0 = the same millisecond, 999 = the last moment; or 1 ms before it
-            step = draw(st.one_of(st.integers(0, 999).map(lambda p: (deadline - clock) * p // 1000),
-                                  st.just(deadline - clock - 1)))
-            clock += step
+            # per-mille of the time left: 0 = the same millisecond, 999 = the last moment
+            left = deadline - clock
+            per_mille = draw(st.integers(0, 1000))  # 1000: 1 ms before the deadline
+            clock += left - 1 if per_mille == 1000 else left * per_mille // 1000
             at, behind = bid_now(clock, floor)
             assert behind == 0 and at < deadline
             if kind == "bid":

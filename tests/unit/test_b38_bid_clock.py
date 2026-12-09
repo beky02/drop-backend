@@ -1,8 +1,9 @@
 """B38: each bid's clock in the bid log (`app/core/bidlog.py`, contract 0.13.47), without a database.
 
-The deadline in force when bid `seq` was accepted is a resume's with `lastSeq = seq - 1`, else the previous bid's
-`deadline_after`, else (bid 1) the start's. `resetS` is the clock right after the bid, rounded up. Random honest
-histories are `tests/property/test_b38_bid_clock_props.py`; the API is `tests/integration/test_b38_bid_clocks_api.py`.
+The deadline in force when bid `seq` was accepted is a resume's with `lastSeq = seq - 1`, else the previous
+bid's `deadline_after`, else (bid 1) the start's. `resetS` is the clock right after the bid, rounded up.
+Random honest histories are `tests/property/test_b38_bid_clock_props.py`; the API is
+`tests/integration/test_b38_bid_clocks_api.py`.
 """
 
 from __future__ import annotations
@@ -39,8 +40,8 @@ def test_reset_is_the_phase_reset_in_each_phase(live_s: int, reset: int) -> None
 
 
 def test_reset_when_the_earlier_deadline_stands() -> None:
-    """A bid 1 s into the 3:00 phase with 4:58.5 left from the 5:00 one: the bid doesn't move the deadline, and
-    `resetS` is the clock as it stood, rounded up (298.5 s → 299), not the phase's 180."""
+    """A bid 1 s into the 3:00 phase with 4:58.5 left from the 5:00 one: the bid doesn't move the deadline,
+    and `resetS` is the clock as it stood, rounded up (298.5 s → 299), not the phase's 180."""
     at = T0 + 1201 * S
     current = at + 298_500
     phase_reset, after = new_deadline(T0, 0, current, at, DEFAULT_PHASES)
@@ -108,8 +109,8 @@ def test_a_pause_before_the_first_bid() -> None:
 
 
 def test_clock_left_at_the_floor_edge() -> None:
-    """B15: a bid at the floor's millisecond, 1 ms before its deadline: 1 ms left, never negative; and 0 at the
-    deadline itself (which the bid path refuses as TOO_LATE, so it is shown as is, not nulled)."""
+    """B15: a bid at the floor's millisecond, 1 ms before its deadline: 1 ms left, never negative; and 0 at
+    the deadline itself (which the bid path refuses as TOO_LATE, so it is shown as is, not nulled)."""
     assert clock_left_ms(seq=5, accepted_ms=T0 - 1, prev_deadline_ms=T0, resumes=()) == 1
     assert clock_left_ms(seq=5, accepted_ms=T0, prev_deadline_ms=T0, resumes=()) == 0
 
@@ -119,7 +120,8 @@ def test_null_without_a_start_row() -> None:
 
 
 def test_null_without_the_previous_bid() -> None:
-    assert clock_left_ms(seq=7, accepted_ms=T0, prev_deadline_ms=None, resumes=(ResumeMark(5, T0 + S),)) is None
+    marks = (ResumeMark(5, T0 + S),)  # a resume after bid 5 is bid 6's, not bid 7's
+    assert clock_left_ms(seq=7, accepted_ms=T0, prev_deadline_ms=None, resumes=marks) is None
 
 
 def test_null_for_a_drop_with_an_old_resume_row() -> None:

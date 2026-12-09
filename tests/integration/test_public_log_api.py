@@ -198,7 +198,10 @@ async def test_bids_paged_by_after_seq(rig: ApiRig) -> None:
     assert pages == everything
     assert (await rig.client.get(url, params={"afterSeq": 7}, headers=player)).json() == {"items": []}
     first = everything[0]
-    assert set(first) == {"seq", "handle", "bidNumber", "acceptedAt", "prevHash", "hash", "phoneMask"}
+    assert set(first) == {
+        *("seq", "handle", "bidNumber", "acceptedAt", "prevHash", "hash", "phoneMask"),
+        *("resetS", "clockLeftMs"),  # B38 (0.13.47): each bid's clock, not hashed, not in log.csv
+    }
     for prev, cur in pairwise(everything):
         assert cur["prevHash"] == prev["hash"]
     async with rig.engine.connect() as conn:

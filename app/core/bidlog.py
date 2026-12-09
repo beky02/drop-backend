@@ -5,16 +5,16 @@ three writers move `drops.deadline_at`, and each one stores the value it set:
 - the engine's start (`lifecycle.start_drop`): the `deadlineAt` of its ENGINE `drop.started` audit row
   (`started_at` + the first reset, so a late start is counted);
 - a bid (`bids.service`): its own `bids.deadline_after`;
-- a resume (`lifecycle._resume`): the `deadlineAt` of its `drop.resumed` audit row, whose `lastSeq` (since B21f,
-  29 Nov 2026) is how many bids came before it. A pause doesn't move the deadline.
+- a resume (`lifecycle._resume`): the `deadlineAt` of its `drop.resumed` audit row, whose `lastSeq` (since
+  B21f, 29 Nov 2026) is how many bids came before it. A pause doesn't move the deadline.
 
 So the deadline in force when bid `seq` was accepted is the deadline of a resume with `lastSeq = seq - 1` (the
-largest: a resume never shortens the clock, so it is the last one's), else bid `seq - 1`'s `deadline_after`, else
-for bid 1 the start's. No pause arithmetic: a resume's deadline already counts its pause.
+largest: a resume never shortens the clock, so it is the last one's), else bid `seq - 1`'s `deadline_after`,
+else for bid 1 the start's. No pause arithmetic: a resume's deadline already counts its pause.
 
-A value that can't be exact is None, never a guess (plan §1): resume rows without a readable `lastSeq` (written
-before B21f; matching them by time isn't exact), a missing start row or previous bid, a negative result. All times
-are integer epoch milliseconds; pure, no I/O.
+A value that can't be exact is None, never a guess (plan §1): resume rows without a readable `lastSeq`
+(written before B21f; matching them by time isn't exact), a missing start row or previous bid, a negative
+result. All times are integer epoch milliseconds; pure, no I/O.
 """
 
 from __future__ import annotations
@@ -68,8 +68,8 @@ def read_resumes(rows: Iterable[tuple[str | None, str | None]]) -> tuple[ResumeM
 
 
 def read_start_deadline(deadlines: Sequence[str | None]) -> int | None:
-    """The first deadline from the drop's ENGINE `drop.started` rows' `deadlineAt`: exactly one readable row, or
-    None (no row: a test's stand-in start or a dev seed; two rows: a drop starts once, so a broken record)."""
+    """The first deadline from the drop's ENGINE `drop.started` rows' `deadlineAt`: exactly one readable row,
+    or None (no row: a test's stand-in start or a dev seed; two rows: a drop starts once, a broken record)."""
     if len(deadlines) != 1:
         return None
     return _time_ms(deadlines[0])
@@ -94,10 +94,10 @@ def clock_left_ms(
 ) -> int | None:
     """`clockLeftMs`: the time left on the deadline in force when bid `seq` was accepted at `accepted_ms`.
 
-    `prev_deadline_ms`: bid `seq - 1`'s `deadline_after`, or for bid 1 the start's deadline (`read_start_deadline`);
-    None when it isn't there. `resumes`: `read_resumes`' (None: unreadable). None when it can't be exact: unreadable
-    resumes, no resume in the gap and no previous deadline, or a negative result (records that disagree: the bid
-    path refuses a bid at or after its deadline)."""
+    `prev_deadline_ms`: bid `seq - 1`'s `deadline_after`, or for bid 1 the start's deadline
+    (`read_start_deadline`); None when it isn't there. `resumes`: `read_resumes`' (None: unreadable). None
+    when it can't be exact: unreadable resumes, no resume in the gap and no previous deadline, or a negative
+    result (records that disagree: the bid path refuses a bid at or after its deadline)."""
     if require_int(seq, "seq") < 1:
         raise ValueError("seq must be >= 1")
     require_int(accepted_ms, "accepted_ms")
