@@ -572,7 +572,8 @@ TIMED: dict[str, Timed] = {
         "data", "the fake clock's SQL: a falling clock ticks back 1 ms per read (moved from test_b15, B38)"
     ),
     "tests/integration/test_b38_bid_clocks_api.py::test_stand_in_start_gives_null_for_bid_one": Timed(
-        "data", "B38: a stand-in deadline 40 s after the start; the bids land on the frozen fake clock at +5 s, +20 s"
+        "data",
+        "B38: a stand-in deadline 40 s after the start; the bids land on the frozen fake clock at +5 s, +20 s",
     ),
     "tests/integration/test_b15_clock_step.py::_resumed_on_a_phase_boundary": Timed(
         "data", "B21f: times from the drop's start, decided on the frozen fake clock (no engine runs)"
