@@ -24,11 +24,11 @@ runs the queue, each task in its own session.
 Kept by the `project-lead` agent. `/task` rewrites it when a task starts and when it finishes. To change the
 order, add a line under "Owner's notes" and the agent follows it.
 
-Updated 9 Dec 2026, main `0e9f8c8` (contract 0.13.46, migration head 0028). B38 is finished on `task/B38`
+Updated 10 Dec 2026, main `408b894` (contract 0.13.47, migration head 0028). B38 merged into main
 (contract 0.13.47, no migration: each bid's `resetS` and `clockLeftMs` in the bid log, drop-frontend's 029).
 Staging runs 0.13.44; 0028, 0.13.46, 0.13.47 and the placeholder support link wait for your next redeploy.
 
-- **In flight:** [B38](B38/spec.md) — finished, report written; waiting for your merge (`/pm`).
+- **In flight:** none (B37 and B38 merged 9–10 Dec).
 - **Next:** [B35](B35/spec.md) part 1 — Telegram sign-in: the account link and status (L in all, ~5–6 h + gates;
   split at its plan gate: the account and status first, then the bot and webhook). On your go.
 - **Then:** [B32](B32/spec.md) — close and cancel on the socket with no read per player (drop-frontend's 026), on your
