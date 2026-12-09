@@ -51,6 +51,7 @@ RESULT_STATUSES: Final = frozenset(
     {"AWARDED", "NO_WINNER", "FULFILLED", "FORFEITED", "CANCELLED", "POSTPONED"}
 )
 REFUND_STATUSES: Final = frozenset({"CANCELLED", "POSTPONED"})
+ADMIN_ACTOR: Final = "ADMIN"  # B38: the writer of `drop.resumed` (`lifecycle.write_command_audit`)
 WON_STATUSES: Final = frozenset({"AWARDED", "FULFILLED", "FORFEITED"})
 CLOSED_STATUSES: Final = WON_STATUSES | {"NO_WINNER"}  # ended by the clock: `closed_at` (B19b's `endedAt`)
 # B21b (ADR-019 §4, O5): the bid log is public before the start and once the drop ends, and `log.csv` once
@@ -178,10 +179,15 @@ async def _clock_marks(
     conn: AsyncConnection, drop_id: uuid.UUID
 ) -> tuple[int | None, tuple[ResumeMark, ...] | None]:
     """B38: the first deadline the engine's start set and the drop's resumes (`core.bidlog`), from their audit
-    rows, in the page's snapshot."""
+    rows, in the page's snapshot. A resume row not written by the admin command (`ADMIN_ACTOR`) is read as
+    unreadable, so it nulls the drop's clocks rather than being skipped (fail closed, B38 review)."""
     rows = await repo.clock_marks(conn, drop_id)
     start = read_start_deadline([r.deadline_at for r in rows if r.action == "drop.started"])
-    resumes = read_resumes((r.last_seq, r.deadline_at) for r in rows if r.action == "drop.resumed")
+    resumes = read_resumes(
+        (r.last_seq if r.actor_type == ADMIN_ACTOR else None, r.deadline_at)
+        for r in rows
+        if r.action == "drop.resumed"
+    )
     return start, resumes
 
 

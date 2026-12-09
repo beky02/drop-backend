@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from app.core.hashchain import iso_ms
+from app.modules.audit.interface import write as audit_write
 from app.modules.bids.service import BidCommand, place_bid
 from app.modules.lifecycle.interface import CommandContext, apply_command, start_drop, write_command_audit
 from app.modules.lifecycle.interface import lock as lock_drop
@@ -33,7 +34,6 @@ pytestmark = pytest.mark.slow  # a database test (B13d D3)
 PHASES = ((0, 60), (100, 30), (200, 10))
 MS = timedelta(milliseconds=1)
 REASON, NOTE = "B38 short break", "B38 approver note"
-ADMIN_IDS: list[uuid.UUID] = []  # every approval, requester and approver id the commands wrote (review NIT 3)
 BIDS = "/drops/{dropId}/bids"
 
 
@@ -58,11 +58,15 @@ async def _bid(clock: FakeClock, at: datetime, user: uuid.UUID, drop: uuid.UUID,
     assert response.status_code == 201, response.body
 
 
-async def _command(clock: FakeClock, at: datetime, drop: uuid.UUID, command: str) -> None:
-    """An approved pause or resume as the second admin's approval applies it, its audit row last."""
+async def _command(
+    clock: FakeClock, at: datetime, drop: uuid.UUID, command: str, ids: list[uuid.UUID] | None = None
+) -> None:
+    """An approved pause or resume as the second admin's approval applies it, its audit row last. `ids`
+    collects the approval, requester and approver ids it wrote."""
     await clock.freeze(at)
     approval, requester, approver = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
-    ADMIN_IDS.extend((approval, requester, approver))
+    if ids is not None:
+        ids.extend((approval, requester, approver))
     ctx = CommandContext(approval, requester, approver, REASON, NOTE)
     async with tx(clock.engine) as conn:
         result = await apply_command(conn, command, await lock_drop(conn, drop), await db_now_ms(conn), ctx)
@@ -110,8 +114,9 @@ async def test_clocks_across_phases_pauses_and_the_floor(
     await _bid(clock, s + 56_588 * MS, b, drop, 1)  # back to back, same millisecond: the whole 60 s
     await _bid(clock, s + 99 * sec, a, drop, 2)  # 17.588 s left; deadline s + 159 s
     await _bid(clock, s + 101 * sec, b, drop, 2)  # 30 s phase, 58 s left: the deadline stays at s + 159 s
-    await _command(clock, s + 111 * sec, drop, "pause")  # 48 s left
-    await _command(clock, s + 411 * sec, drop, "resume")  # deadline s + 411 + max(48, 30) = s + 459 s
+    admin_ids: list[uuid.UUID] = []
+    await _command(clock, s + 111 * sec, drop, "pause", admin_ids)  # 48 s left
+    await _command(clock, s + 411 * sec, drop, "resume", admin_ids)  # s + 411 + max(48, 30) = s + 459 s
     await _bid(clock, s + 412_234 * MS, a, drop, 3)  # 46.766 s left (the pause used none); stays s + 459 s
     await _bid(
         clock, s + 412_234 * MS - 300 * MS, b, drop, 3
@@ -146,7 +151,7 @@ async def test_clocks_across_phases_pauses_and_the_floor(
     assert one == [items[4]]
     # the audit rows give two values only: nothing of the admins' reason, note or ids reaches the page
     assert REASON not in resp.text and NOTE not in resp.text
-    assert ADMIN_IDS and not any(str(i) in resp.text for i in ADMIN_IDS)
+    assert len(admin_ids) == 6 and not any(str(i) in resp.text for i in admin_ids)
 
 
 async def test_stand_in_start_gives_null_for_bid_one(
@@ -164,3 +169,74 @@ async def test_stand_in_start_gives_null_for_bid_one(
     await clock.freeze(None)
     items = (await _log(pay, contract, drop, sa)).json()["items"]
     assert [(i["seq"], i["clockLeftMs"], i["resetS"]) for i in items] == [(1, None, 60), (2, 45_000, 60)]
+
+
+async def _engine_started(pay: PayRig, clock: FakeClock) -> tuple[uuid.UUID, datetime, list[Any]]:
+    """A drop the engine started on time (at its `start_at`, frozen), with two funded players."""
+    async with tx(pay.engine) as conn:
+        drop, start_at = await insert_drop(
+            conn, await insert_product(conn), start_in=timedelta(0), entry_fee_santim=0, phases=PHASES
+        )
+    players = await _players(pay, drop, 2)
+    await clock.freeze(start_at)
+    async with tx(clock.engine) as conn:
+        assert (await start_drop(conn, drop)).result == "DONE"
+    return drop, start_at, players
+
+
+async def test_resumes_before_bid_one_and_two_in_one_gap(
+    pay: PayRig, clock: FakeClock, contract: dict[str, Any]
+) -> None:
+    """Review MINOR 1, through the real `_resume` and its audit SQL: a pause before any bid (`lastSeq` 0)
+    sets bid 1's deadline over the start's, and of two pauses between bid 2 and bid 3 the later resume's
+    deadline is the one in force."""
+    drop, s, ((sa, a), (_, b)) = await _engine_started(pay, clock)
+    sec = timedelta(seconds=1)
+    await _command(clock, s + 10 * sec, drop, "pause")  # 50 s left of the first 60 s
+    await _command(clock, s + 70 * sec, drop, "resume")  # s + 70 + max(50, 60) = s + 130 s
+    await _bid(clock, s + 100 * sec, a, drop, 1)  # 30 s left; live 40 s → s + 160 s
+    await _bid(clock, s + 110 * sec, b, drop, 1)  # 50 s left → s + 170 s
+    await _command(clock, s + 120 * sec, drop, "pause")  # 50 s left
+    await _command(clock, s + 130 * sec, drop, "resume")  # s + 130 + max(50, 60) = s + 190 s
+    await _command(clock, s + 140 * sec, drop, "pause")  # 50 s left
+    await _command(clock, s + 200 * sec, drop, "resume")  # s + 200 + max(50, 60) = s + 260 s
+    await _bid(clock, s + 205 * sec, a, drop, 2)  # 55 s left; live 75 s → s + 265 s
+    await clock.freeze(None)
+    items = (await _log(pay, contract, drop, sa)).json()["items"]
+    assert [(i["seq"], i["clockLeftMs"], i["resetS"]) for i in items] == [
+        (1, 30_000, 60),
+        (2, 50_000, 60),
+        (3, 55_000, 60),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("actor", "last_seq"),
+    [("ADMIN", None), ("ENGINE", "1")],
+    ids=["before-B21f-no-lastSeq", "not-the-admin-command"],
+)
+async def test_an_unreadable_resume_row_nulls_every_clock(
+    pay: PayRig, clock: FakeClock, contract: dict[str, Any], actor: str, last_seq: str | None
+) -> None:
+    """A resume row from before B21f (no `lastSeq`) or not written by the admin command: no bid's place
+    against it is known, so every `clockLeftMs` of the drop is null (`resetS` stays: the bid's own row)."""
+    drop, s, ((sa, a), (_, b)) = await _engine_started(pay, clock)
+    sec = timedelta(seconds=1)
+    await _bid(clock, s + 10 * sec, a, drop, 1)
+    await _bid(clock, s + 20 * sec, b, drop, 1)
+    await clock.freeze(None)
+    data: dict[str, Any] = {"deadlineAt": iso_ms(s + 500 * sec), "pausedMs": 1000, "pausedTotalMs": 1000}
+    if last_seq is not None:
+        data["lastSeq"] = int(last_seq)
+    async with tx(pay.engine) as conn:  # hand-written: the audit chain stays whole (its own writer)
+        await audit_write(
+            conn,
+            actor_type=actor,
+            actor_id=None,
+            action="drop.resumed",
+            entity="drop",
+            entity_id=drop,
+            data=data,
+        )
+    items = (await _log(pay, contract, drop, sa)).json()["items"]
+    assert [(i["seq"], i["clockLeftMs"], i["resetS"]) for i in items] == [(1, None, 60), (2, None, 60)]

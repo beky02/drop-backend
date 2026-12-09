@@ -124,6 +124,12 @@ def test_null_without_the_previous_bid() -> None:
     assert clock_left_ms(seq=7, accepted_ms=T0, prev_deadline_ms=None, resumes=marks) is None
 
 
+def test_a_resume_in_the_gap_needs_no_previous_bid() -> None:
+    """Review NIT 2: the resume's deadline is the one in force, exact even when bid seq-1's row is missing."""
+    marks = (ResumeMark(6, T0 + 30 * S),)
+    assert clock_left_ms(seq=7, accepted_ms=T0, prev_deadline_ms=None, resumes=marks) == 30 * S
+
+
 def test_null_for_a_drop_with_an_old_resume_row() -> None:
     assert clock_left_ms(seq=1, accepted_ms=T0, prev_deadline_ms=T0 + S, resumes=None) is None
 

@@ -33,12 +33,14 @@ _BIDS_PAGE_DESC: Final = text(
 )
 # B38: the deadlines the engine's start and each resume set, from their audit rows (`audit_log_entity_idx`, as
 # `_CANCELLED_AT`): the two values only, so no admin id, reason or note leaves the database. The start: the
-# ENGINE's `drop.started` row (`lifecycle.start_drop`, the only way to LIVE since B07); a resume: the ADMIN's
-# `drop.resumed` row (`lifecycle.write_command_audit`), its `deadlineAt` and `lastSeq` (since B21f; NULL on
-# older rows). Each resume needs a pause and two admins, so a drop has few.
+# ENGINE's `drop.started` row (`lifecycle.start_drop`, the only way to LIVE since B07); a resume: every
+# `drop.resumed` row with its writer (`lifecycle.write_command_audit`'s ADMIN; any other nulls the drop's
+# clocks: fail closed, B38 review), its `deadlineAt` and `lastSeq` (since B21f; NULL on older rows). Each
+# resume needs a pause and two admins, so a drop has few.
 _CLOCK_MARKS: Final = text(
-    "SELECT action, data->>'lastSeq' AS last_seq, data->>'deadlineAt' AS deadline_at FROM audit_log "
-    "WHERE entity = 'drop' AND entity_id = :d AND ((action = 'drop.resumed' AND actor_type = 'ADMIN') "
+    "SELECT action, actor_type, data->>'lastSeq' AS last_seq, data->>'deadlineAt' AS deadline_at "
+    "FROM audit_log "
+    "WHERE entity = 'drop' AND entity_id = :d AND (action = 'drop.resumed' "
     "OR (action = 'drop.started' AND actor_type = 'ENGINE')) ORDER BY id"
 )
 _ALL_BIDS: Final = text(
@@ -153,7 +155,8 @@ async def bids_page_desc(conn: AsyncConnection, drop_id: uuid.UUID, upto: int, l
 
 
 async def clock_marks(conn: AsyncConnection, drop_id: uuid.UUID) -> list[Row[Any]]:
-    """B38: the drop's ENGINE `drop.started` and `drop.resumed` audit rows: (action, lastSeq, deadlineAt)."""
+    """B38: the drop's ENGINE `drop.started` and its `drop.resumed` audit rows: (action, actor_type, lastSeq,
+    deadlineAt)."""
     return list((await conn.execute(_CLOCK_MARKS, {"d": drop_id})).all())
 
 

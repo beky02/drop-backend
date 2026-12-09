@@ -32,10 +32,12 @@ players' log while LIVE/PAUSED and the public one), the only place `PublicBid` i
 **Null, never a guess** (`clockLeftMs`), for exactly these rows (D2):
 1. every bid of a drop with a `drop.resumed` row whose `lastSeq` or `deadlineAt` can't be read: resume rows written
    before B21f (29 Nov 2026) have no `lastSeq`, and matching them by time is not exact (a clock step back before
-   B21f could misorder times). None on staging, which started on 1 Dec;
+   B21f could misorder times). None on staging, which started on 1 Dec. A `drop.resumed` row not written by the
+   admin command (its `actor_type` isn't ADMIN) counts as unreadable too: fail closed, never skipped (review);
 2. bid 1 of a drop with no readable ENGINE `drop.started` row and no resume with `lastSeq = 0` (a test's stand-in
    start or a dev seed; every engine start writes one, since B07), or with two such rows;
-3. a bid whose previous bid isn't there (a broken chain: `bid_hash_chain` flags it nightly);
+3. a bid whose previous bid isn't there and with no resume in that gap (a broken chain: `bid_hash_chain` flags it
+   nightly; a resume's deadline is exact without it);
 4. a result below 0 (records that disagree: `new_deadline` refuses a bid at or after its deadline, so it can't
    happen for a bid this server accepted). Not clamped to 0: a clamp would be a guess.
 
