@@ -32,6 +32,8 @@ paid production: B20e, P5, KYC.
 - **In flight:** none
 - **Next:** [B37](B37/spec.md) — winners stats and a category filter (S, ~1–2 h; drop-frontend's request 028 for the
   desktop Winners page). On your go.
+- **After B37:** [B38](B38/spec.md) — each bid's clock in the bid log (S–M, ~2–3 h; drop-frontend's request 029 for the
+  Winner detail page). On your go.
 - **Then:** [B35](B35/spec.md) — Telegram sign-in (L, ~5–6 h + gates; split at its plan gate: the account and status
   first, then the bot and webhook). On your go; [B32](B32/spec.md) on your go (drop-frontend's request 026); [B21j](B21j/spec.md) after your D1;
   [B12h](B12h/spec.md) after B21j.
