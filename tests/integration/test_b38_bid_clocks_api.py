@@ -33,6 +33,7 @@ pytestmark = pytest.mark.slow  # a database test (B13d D3)
 PHASES = ((0, 60), (100, 30), (200, 10))
 MS = timedelta(milliseconds=1)
 REASON, NOTE = "B38 short break", "B38 approver note"
+ADMIN_IDS: list[uuid.UUID] = []  # every approval, requester and approver id the commands wrote (review NIT 3)
 BIDS = "/drops/{dropId}/bids"
 
 
@@ -60,7 +61,9 @@ async def _bid(clock: FakeClock, at: datetime, user: uuid.UUID, drop: uuid.UUID,
 async def _command(clock: FakeClock, at: datetime, drop: uuid.UUID, command: str) -> None:
     """An approved pause or resume as the second admin's approval applies it, its audit row last."""
     await clock.freeze(at)
-    ctx = CommandContext(uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), REASON, NOTE)
+    approval, requester, approver = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    ADMIN_IDS.extend((approval, requester, approver))
+    ctx = CommandContext(approval, requester, approver, REASON, NOTE)
     async with tx(clock.engine) as conn:
         result = await apply_command(conn, command, await lock_drop(conn, drop), await db_now_ms(conn), ctx)
         await write_command_audit(conn, drop, ctx, result)
@@ -143,6 +146,7 @@ async def test_clocks_across_phases_pauses_and_the_floor(
     assert one == [items[4]]
     # the audit rows give two values only: nothing of the admins' reason, note or ids reaches the page
     assert REASON not in resp.text and NOTE not in resp.text
+    assert ADMIN_IDS and not any(str(i) in resp.text for i in ADMIN_IDS)
 
 
 async def test_stand_in_start_gives_null_for_bid_one(

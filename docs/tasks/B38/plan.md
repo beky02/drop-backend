@@ -43,14 +43,14 @@ players' log while LIVE/PAUSED and the public one), the only place `PublicBid` i
 
 | Acceptance criterion | Test(s) |
 |---|---|
-| `resetS` matches the phase in force in each phase, and the LAST phase's 10 s | `tests/unit/test_b38_bid_clock.py::test_reset_is_the_phase_reset_in_each_phase`, `::test_reset_when_the_earlier_deadline_stands`; property `tests/property/test_b38_bid_clock_props.py::test_derived_clocks_match_the_engine`; integration `test_b38_bid_clocks_api.py::test_clocks_across_phases_and_the_last_call` |
-| `clockLeftMs` right for bid 1, bid n, back-to-back bids | unit `::test_clock_left_first_bid_from_the_start`, `::test_clock_left_bid_n_and_back_to_back`; integration `::test_clocks_of_an_engine_started_drop` |
-| … after a pause and resume (the pause isn't time used) | unit `::test_clock_left_after_a_resume`, `::test_two_pauses_in_one_gap_take_the_last`, `::test_a_pause_before_the_first_bid`; property (random pauses); integration `::test_clock_after_a_pause_and_resume` |
-| … at the very edge (the time floor, B15): 0 or small, never negative | unit `::test_clock_left_at_the_floor_edge`; property (bids up to 1 ms before the deadline); integration `::test_clock_at_the_time_floor` |
+| `resetS` matches the phase in force in each phase, and the LAST phase's 10 s | `tests/unit/test_b38_bid_clock.py::test_reset_is_the_phase_reset_in_each_phase`, `::test_reset_when_the_earlier_deadline_stands`; property `tests/property/test_b38_bid_clock_props.py::test_derived_clocks_match_the_engine`; integration `test_b38_bid_clocks_api.py::test_clocks_across_phases_pauses_and_the_floor` (bids 1–4, 10) |
+| `clockLeftMs` right for bid 1, bid n, back-to-back bids | unit `::test_clock_left_first_bid_from_the_start`, `::test_clock_left_bid_n_and_back_to_back`; integration `test_b38_bid_clocks_api.py::test_clocks_across_phases_pauses_and_the_floor` (bids 1–3) |
+| … after a pause and resume (the pause isn't time used) | unit `::test_clock_left_after_a_resume`, `::test_two_pauses_in_one_gap_take_the_last`, `::test_a_pause_before_the_first_bid`; property (random pauses); integration `test_b38_bid_clocks_api.py::test_clocks_across_phases_pauses_and_the_floor` (bid 5) |
+| … at the very edge (the time floor, B15): 0 or small, never negative | unit `::test_clock_left_at_the_floor_edge`; property (bids up to 1 ms before the deadline); integration `test_b38_bid_clocks_api.py::test_clocks_across_phases_pauses_and_the_floor` (bid 6 on the floor after a step back, bid 7 1 ms before its deadline) |
 | Null only where §1 says, tested | unit `::test_null_without_a_start_row`, `::test_null_for_a_drop_with_an_old_resume_row`, `::test_null_without_the_previous_bid`, `::test_null_below_zero`, `::test_reset_null_for_a_broken_row`, `::test_read_resumes_*`; integration `::test_stand_in_start_gives_null_for_bid_one` |
 | The log's existing tests, its CSV and the hash chain unchanged | `test_public_log_api.py` as is, except `test_bids_paged_by_after_seq`'s key set (two new keys); `test_csv_equals_paged_json`, `test_verifier_*` unchanged; `make golden` clean |
-| Contract + CHANGELOG, `make openapi` clean | `tests/contract/test_b38_contract.py` (schema shape, required, nullable, a live response validates); `make openapi` |
-| Privacy: no admin id, reason or note leaves the audit read | the SQL selects `data->>'lastSeq'`, `data->>'deadlineAt'` only; integration `::test_no_audit_fields_leak` (the admin's reason/note never in the body) |
+| Contract + CHANGELOG, `make openapi` clean | live bodies validated against `PublicBid` by `check()` in the integration file and by `tests/contract/test_b11_responses_match_contract.py`; `make openapi` |
+| Privacy: no admin id, reason or note leaves the audit read | the SQL selects `data->>'lastSeq'`, `data->>'deadlineAt'` only; integration `test_b38_bid_clocks_api.py::test_clocks_across_phases_pauses_and_the_floor` (the admins' reason, note and ids never in the body) |
 
 ## 3. Files
 
@@ -61,7 +61,7 @@ players' log while LIVE/PAUSED and the public one), the only place `PublicBid` i
   ON p.drop_id = b.drop_id AND p.seq = b.seq − 1`, `UNIQUE (drop_id, seq)`); one audit read per page
   (`audit_log_entity_idx`).
 - `app/modules/public_log/service.py` (`bids_page`), `app/modules/public_log/README.md`.
-- Tests: the unit, property, contract and integration files above; `tests/_fake_clock.py` (B15's `FakeClock` moved
+- Tests: the unit, property and integration files above (contract validation in the integration file and B11's); `tests/_fake_clock.py` (B15's `FakeClock` moved
   out of `test_b15_clock_step.py` so both files use it; b15 imports it, nothing else changes there).
 
 No migration, no flag, no WS event, no `ErrorCode`, no golden, no dependency.

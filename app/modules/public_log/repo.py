@@ -33,11 +33,12 @@ _BIDS_PAGE_DESC: Final = text(
 )
 # B38: the deadlines the engine's start and each resume set, from their audit rows (`audit_log_entity_idx`, as
 # `_CANCELLED_AT`): the two values only, so no admin id, reason or note leaves the database. The start: the
-# ENGINE's `drop.started` row (`lifecycle.start_drop`, the only way to LIVE since B07); a resume: its
-# `deadlineAt` and `lastSeq` (since B21f; NULL on older rows).
+# ENGINE's `drop.started` row (`lifecycle.start_drop`, the only way to LIVE since B07); a resume: the ADMIN's
+# `drop.resumed` row (`lifecycle.write_command_audit`), its `deadlineAt` and `lastSeq` (since B21f; NULL on
+# older rows). Each resume needs a pause and two admins, so a drop has few.
 _CLOCK_MARKS: Final = text(
     "SELECT action, data->>'lastSeq' AS last_seq, data->>'deadlineAt' AS deadline_at FROM audit_log "
-    "WHERE entity = 'drop' AND entity_id = :d AND (action = 'drop.resumed' "
+    "WHERE entity = 'drop' AND entity_id = :d AND ((action = 'drop.resumed' AND actor_type = 'ADMIN') "
     "OR (action = 'drop.started' AND actor_type = 'ENGINE')) ORDER BY id"
 )
 _ALL_BIDS: Final = text(

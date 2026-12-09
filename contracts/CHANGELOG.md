@@ -11,11 +11,11 @@ migration, no flag, no WS event, no `ErrorCode`, no golden. `log.csv`, the hash 
     reset whenever the reset set the deadline. When the deadline in force was already later (a bid soon after a step
     down to a shorter reset, or soon after a resume), the bid didn't move it, and `resetS` is the clock as it stood.
   - `clockLeftMs` (integer ≥ 0 | null): the time left on the deadline in force when the bid was accepted. Pauses are
-    counted: after a resume it is the deadline the resume set. The clock after the bid is
+    accounted for: a pause uses none of it; after a resume it is the deadline the resume set. The clock after the bid is
     max(`clockLeftMs`, `resetS` × 1000) to the second.
   - Null never means a guess. `clockLeftMs` is null for every bid of a drop paused and resumed before 29 Nov 2026,
-    for the first bid of a drop the engine didn't start (test and dev data: `make seed-drop`'s LIVE drop), and for a
-    broken record. `resetS` is null only for a record the bid path can't write. No drop on staging has a null today.
+    for the first bid of a drop the engine didn't start (test and dev data: `make seed`'s LIVE and AWARDED drops and
+    `make seed-drop`'s LIVE one), unless a resume came before that bid, and for a broken record. `resetS` is null only for a record the bid path can't write. No drop on staging has a null today.
 - **Differences from request 029:**
   - `clockLeftMs` is integer|null (029: integer);
   - `resetS` is integer|null, and its meaning is pinned down: it is the clock after the bid, which is the phase's
@@ -23,7 +23,9 @@ migration, no flag, no WS event, no `ErrorCode`, no golden. `log.csv`, the hash 
     decides it;
   - both are required (029 didn't say).
 - **For drop-frontend at sync:** regenerate the types. The mocks' bid rows need both members. Show "—" for a null.
-  A 0.13.46 validator refuses 0.13.47 bid-log answers (`additionalProperties: false`), so deploy the API first.
+  A 0.13.46 validator refuses 0.13.47 bid-log answers (`additionalProperties: false`). Staging answers 0.13.46
+  until it is redeployed: until then, treat both members as possibly absent (F103 shows the log without its Clock
+  column).
 
 ## 0.13.46 — 2026-12-08
 Patch bump (after B36's 0.13.45). B37 (8 Dec 2026; drop-frontend's request 028 for the desktop Winners page, F100,

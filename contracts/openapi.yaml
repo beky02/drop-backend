@@ -4616,7 +4616,8 @@ components:
             max(`clockLeftMs`, `resetS` × 1000) to the second. Not hashed. Null where the server's records can't
             give it exactly, never a guess: every bid of a drop paused and resumed before 29 Nov 2026 (its resume
             records don't say which bid came before them), the first bid of a drop that wasn't started by the
-            engine (test and dev data), and a broken record.
+            engine (test and dev data: `make seed`, `make seed-drop`) unless a resume came before it, and a broken
+            record.
         prevHash: { type: string, pattern: "^[0-9a-f]{64}$", description: The genesis hash for seq 1 }
         hash: { type: string, pattern: "^[0-9a-f]{64}$" }
         phoneMask: { type: [string, "null"], pattern: "^\\+251 [0-9]•• ••• •[0-9]{2}$", description: Only if the bidder opted in (their current choice) }
