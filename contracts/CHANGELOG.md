@@ -1,5 +1,32 @@
 # Contract changelog
 
+## 0.13.47 — 2026-12-09
+Patch bump (after B37's 0.13.46). B38 (9 Dec 2026; drop-frontend's request 029 for the Winner detail page, F103, the
+shape /pm proposed; the owner's go of 9 Dec): **each bid's clock in the bid log.** Additive. No money moves, no
+migration, no flag, no WS event, no `ErrorCode`, no golden. `log.csv`, the hash inputs and
+`tools/verify_hash_chain.py` don't change: the new members aren't hashed.
+- **`PublicBid`** (`GET /drops/{dropId}/bids`, the players' log while LIVE or PAUSED and the public one) gains two
+  **required** members, always sent:
+  - `resetS` (integer ≥ 1 | null): the clock right after the bid, in whole seconds rounded up. It is the phase's
+    reset whenever the reset set the deadline. When the deadline in force was already later (a bid soon after a step
+    down to a shorter reset, or soon after a resume), the bid didn't move it, and `resetS` is the clock as it stood.
+  - `clockLeftMs` (integer ≥ 0 | null): the time left on the deadline in force when the bid was accepted. Pauses are
+    accounted for: a pause uses none of it; after a resume it is the deadline the resume set. The clock after the bid is
+    max(`clockLeftMs`, `resetS` × 1000) to the second.
+  - Null never means a guess. `clockLeftMs` is null for every bid of a drop paused and resumed before 29 Nov 2026,
+    for the first bid of a drop the engine didn't start (test and dev data: `make seed`'s LIVE and AWARDED drops and
+    `make seed-drop`'s LIVE one), unless a resume came before that bid, and for a broken record. `resetS` is null only for a record the bid path can't write. No drop on staging has a null today.
+- **Differences from request 029:**
+  - `clockLeftMs` is integer|null (029: integer);
+  - `resetS` is integer|null, and its meaning is pinned down: it is the clock after the bid, which is the phase's
+    reset except when the bid didn't move the deadline. 029's "as the engine decided it": the bid's own transaction
+    decides it;
+  - both are required (029 didn't say).
+- **For drop-frontend at sync:** regenerate the types. The mocks' bid rows need both members. Show "—" for a null.
+  A 0.13.46 validator refuses 0.13.47 bid-log answers (`additionalProperties: false`). Staging answers 0.13.46
+  until it is redeployed: until then, treat both members as possibly absent (F103 shows the log without its Clock
+  column).
+
 ## 0.13.46 — 2026-12-08
 Patch bump (after B36's 0.13.45). B37 (8 Dec 2026; drop-frontend's request 028 for the desktop Winners page, F100,
 the shape /pm proposed; the owner's answers of 8 Dec: forfeited wins "Awarded + delivered only", the stats row "From

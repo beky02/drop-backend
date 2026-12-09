@@ -29,7 +29,7 @@ from typing import Any
 import pytest
 import structlog
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.clock import Phase, elapsed_since_start_ms, from_ms, new_deadline, phase_index, to_ms
 from app.core.hashchain import hn, iso_ms
@@ -38,84 +38,26 @@ from app.modules.bids.service import BidCommand, place_bid
 from app.modules.lifecycle.interface import CommandContext, apply_command, run_action, write_command_audit
 from app.modules.lifecycle.interface import lock as lock_drop
 from app.modules.registrations.service import join
-from app.shared.db import create_engine, db_now_ms, tx
+from app.shared.db import db_now_ms, tx
 from app.shared.errors import ProblemError
 from app.shared.idempotency import request_hash
 from app.shared.outbox import drop_topic
 from tests._bidders import live_drop, register
 from tests._drops import DEFAULT_PHASES as DROP_PHASES
 from tests._drops import insert_drop, insert_product
+from tests._fake_clock import FakeClock, fake_clock
 from tests._payments import PayRig
 
 pytestmark = pytest.mark.slow  # a database test (B13d D3: tests/meta/test_slow_marks.py)
 
-SCHEMA = "b15clock"
 STEP = timedelta(milliseconds=300)
 SECOND = timedelta(seconds=1)
-_SETUP = (
-    f"DROP SCHEMA IF EXISTS {SCHEMA} CASCADE",
-    f"CREATE SCHEMA {SCHEMA}",
-    f"CREATE TABLE {SCHEMA}.fake (at timestamptz, skew_ms integer NOT NULL, falling boolean NOT NULL)",
-    f"INSERT INTO {SCHEMA}.fake VALUES (NULL, 0, false)",
-    f"CREATE SEQUENCE {SCHEMA}.tick",
-    f"CREATE FUNCTION {SCHEMA}.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE "
-    "SET search_path = pg_catalog, pg_temp AS $$ "
-    f"SELECT CASE WHEN f.falling THEN f.at - nextval('{SCHEMA}.tick') * interval '1 millisecond' "
-    "ELSE coalesce(f.at, pg_catalog.clock_timestamp() - make_interval(secs => f.skew_ms / 1000.0)) END "
-    f"FROM {SCHEMA}.fake f $$",
-    f"GRANT USAGE ON SCHEMA {SCHEMA} TO drop_app",
-    f"GRANT SELECT ON {SCHEMA}.fake TO drop_app",
-    f"GRANT USAGE ON SEQUENCE {SCHEMA}.tick TO drop_app",
-    f"GRANT EXECUTE ON FUNCTION {SCHEMA}.clock_timestamp() TO drop_app",
-)
-
-
-@dataclass
-class FakeClock:
-    admin: AsyncEngine
-    engine: AsyncEngine  # the app role, the fake clock first on its search_path
-
-    async def _set(self, at: datetime | None, skew_ms: int) -> None:
-        async with self.admin.connect() as conn:
-            await conn.execute(
-                text(f"UPDATE {SCHEMA}.fake SET at = :at, skew_ms = :s, falling = false"),
-                {"at": at, "s": skew_ms},
-            )
-
-    async def fall(self) -> None:
-        async with self.admin.connect() as conn:
-            await conn.execute(
-                text(
-                    f"UPDATE {SCHEMA}.fake SET at = pg_catalog.clock_timestamp(), skew_ms = 0, falling = true"
-                )
-            )
-
-    async def freeze(self, at: datetime | None) -> None:
-        await self._set(at, 0)
-
-    async def skew(self, ms: int) -> None:
-        await self._set(None, ms)
 
 
 @pytest.fixture
 async def clock(pay: PayRig) -> AsyncIterator[FakeClock]:
-    admin = create_async_engine(pay.urls.admin, isolation_level="AUTOCOMMIT")
-    async with admin.connect() as conn:
-        for sql in _SETUP:
-            await conn.execute(text(sql))
-    engine = create_engine(
-        pay.urls.app,
-        pool_size=5,
-        max_overflow=0,
-        server_settings={"search_path": f"{SCHEMA}, pg_catalog, public"},
-    )
-    try:
-        yield FakeClock(admin, engine)
-    finally:
-        await engine.dispose()
-        async with admin.connect() as conn:
-            await conn.execute(text(f"DROP SCHEMA {SCHEMA} CASCADE"))
-        await admin.dispose()
+    async with fake_clock(pay) as fake:
+        yield fake
 
 
 def _cmd(user: uuid.UUID, drop: uuid.UUID, n: int) -> BidCommand:

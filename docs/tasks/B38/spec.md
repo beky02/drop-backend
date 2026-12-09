@@ -1,6 +1,6 @@
 # B38 — Each bid's clock in the bid log
 
-**Status:** proposed 9 Dec 2026 by /pm. drop-frontend's PM asked for it for the owner's Winner detail page (F103,
+**Status:** built on `task/B38` (9 Dec 2026; report.md), waiting for /pm's merge. Proposed 9 Dec 2026 by /pm. drop-frontend's PM asked for it for the owner's Winner detail page (F103,
 phone and desktop). /pm proposed the shape on 9 Dec. Their contract request is
 `../drop-frontend/docs/contract-requests/029-bid-clocks.md` (their main `3ec83970`), which uses that shape unchanged.
 Match it, and list any difference in `plan.md`. It starts on the owner's go in /pm's session.

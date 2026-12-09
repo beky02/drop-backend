@@ -698,9 +698,18 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   re-read by a reviewer**. Runs on battery (load ~5–6: no timing claim): `test_b23a_winners_api.py` 32 passed on
   `953128f`; the related slow and contract files 575 passed, 1 skipped on `ed6f6ef`; all of `tests/contract`, the
   B23a unit tests, `test_shared_reads.py`, `test_reports.py` green on `953128f`; `make check` green on `953128f`
-  (pass count not captured); contract drift OK. On `task/B37`, not merged; `make gate`, `make perf AB=main` and the
+  (pass count not captured); contract drift OK. Merged `0e9f8c8`; `make gate`, `make perf AB=main` and the
   full `make verify` owed (§3). No BLOCKER or MAJOR open. Left: money NIT 4 (an odd-cent mean through SQL in the
   integration test; the rounding is unit-tested; no row) — B37 report §3, §6
+- [ ] **B38** — reviews on `6d66902` (assumed: the last commit before the fixes): concurrency-clock 0 BLOCKER,
+  0 MAJOR, 1 MINOR, 4 NIT; contract-keeper 0, 0, 3 MINOR, 1 NIT; security-privacy 0, 0, 0, 3 NIT; ledger-money not
+  on the panel (no money moves). Fixes `9aa5fd0` (contract MINORs 1–3, NIT 4; security NITs 2, 3), `63d6994`
+  (concurrency MINOR 1: the integration cases; NIT 1: a resume row from another writer than ADMIN nulls the drop,
+  fail closed, which also settles security NIT 2; NIT 2: plan text and a unit test; NIT 4) and `e0aa103` (format),
+  **not re-read by a reviewer**. Runs on battery (33 %, load 20–33: no timing claim): `make check` green on
+  `e0aa103` (5,505 passed); the related slow tests 80 passed on `6d66902`; the B38 tests 39 passed after the fixes;
+  contract drift OK. On `task/B38`, not merged; `make gate` owed (§3), perf not required. No BLOCKER or MAJOR open.
+  Left: concurrency NIT 3, security NIT 1 (§4) — B38 report §3, §5
 ## 2. Waiting on someone outside this repo
 
 - [ ] The owner's admin UI design (3 Dec 2026, to drop-frontend: "do not worry about the admin for now, i will
@@ -1231,7 +1240,7 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   **Admin (V14):** `AdminProductCreate`'s new members and their 422s. **Deploy:** ship F90b only once staging answers
   0.13.45 (the owner's redeploy with 0028, §3); their 027 → `in-contract` at the merge. /pm tells their PM at the
   merge — CHANGELOG 0.13.45, B36 report §1, §4, §6 — blocks F90b
-- [ ] drop-frontend syncs contract 0.13.46 (B37, on `task/B37` until the owner's merge; after B36's 0.13.45; a patch,
+- [ ] drop-frontend syncs contract 0.13.46 (B37, merged `0e9f8c8`; after B36's 0.13.45; a patch,
   additive; answers their request 028, with the 7 differences in B37 report §4: `category` returns PRODUCTs only, a
   kit only under `kind=kit`; `stats` and `filters` required, null on later pages and on a rare first page whose
   count timed out; half-up average; `filters` `[]` with no winners; a `oneOf` chip entry; the page stays 20).
@@ -1242,6 +1251,15 @@ merge: the task, the commit the review ran on, the verdicts then, the fix commit
   stats and chips only once staging answers 0.13.46 (the owner's redeploy, §3; no migration); their 028 →
   `in-contract` at the merge. /pm tells their PM at the merge — CHANGELOG 0.13.46, B37 report §1, §4, §7 — blocks
   F100's stats row and chips
+- [ ] drop-frontend syncs contract 0.13.47 (B38, on `task/B38` until the owner's merge; after B37's 0.13.46; a patch,
+  additive; answers their request 029, with the differences in B38 report §4): `PublicBid` (`GET /drops/{dropId}/bids`)
+  gains `resetS` and `clockLeftMs`, both **required and nullable** (029 asked for integers); `resetS` is the clock
+  right after the bid, in whole seconds rounded up: the phase's reset, except when the bid didn't move a later
+  deadline. Null cases: a drop with a resume from before B21f, bid 1 of a drop the engine didn't start, a broken row.
+  **Not types-only:** every mock `PublicBid` gains both members. **Local:** the `make seed` AWARDED drop shows bid 1's
+  `clockLeftMs` as null (no engine start). **Deploy:** staging answers 0.13.47 only after the owner's redeploy (§3);
+  their 029 → `in-contract` at the merge. /pm tells their PM at the 029 sync — CHANGELOG 0.13.47, B38 report §1, §4,
+  §6 — blocks F103's Winner detail clocks
 - [ ] drop-frontend's F12e real-backend smoke of the live room over wss: its live client refuses a ticket `url`
   that isn't `wss:` (its security re-review's rule, kept), and `make dev` hands out `ws://localhost:8001/v1/live`;
   it asked for an opt-in localhost cert (filed under its "waiting on drop-backend"), tracked as B27c (proposed,
@@ -2070,11 +2088,11 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   script; products are add-only, so the content shows only on drops of the new products. Check: `GET /v1/drops/{id}`
   carries `joinedLastHour` and the five `Product` members — B36 report §6 — at the next redeploy, before drop-frontend
   ships F90b
-- [ ] **B37** (on `task/B37`, not merged): `make gate` owed at the owner's word (27 Nov 2026). No migration; the diff
+- [ ] **B37** (merged `0e9f8c8`): `make gate` owed at the owner's word (27 Nov 2026). No migration; the diff
   reaches the `/winners` slow tests by the graph and the routes, plus whatever imports `app/shared/shared_reads.py`
   (assumed wide: every request passes it; `DRY=1` not run). It selects no perf test (`tools/selection.py`'s
   `HTTP_STACK` leaves out `shared_reads.py`, §4's row). Ran instead: §1's B37 row. Command after the merge:
-  `make gate DIFF=<merge>^1..<merge>`, AC power, `make dev` stopped, alone. B37's tests also run in the owed full
+  `make gate DIFF=0e9f8c8^1..0e9f8c8`, AC power, `make dev` stopped, alone. B37's tests also run in the owed full
   `make verify` (B18's row, the owner's word) — B37 report §6 — before the demo
 - [ ] **B37**: `make perf AB=main` **required by CLAUDE.md's wording, owed**: `app/shared/shared_reads.py` is one of
   "`api.py` and its middlewares" (two names added to `/winners`' key parameters; no timing claimed). `make gate`
@@ -2086,6 +2104,16 @@ Gates that were skipped or dropped at the owner's word. Each one is owed before 
   both go in one redeploy). Check: `GET /v1/winners` carries `stats` (null below 10 won drops) and `filters`;
   `GET /v1/winners?kind=kit` pages only kits; `?category=PHONE&kind=kit` is 422 — B37 report §1, §7 — at the next
   redeploy, before drop-frontend ships F100's stats row and chips
+- [ ] **B38** (on `task/B38`, not merged): `make gate` owed at the owner's word (27 Nov 2026). No migration, no perf
+  path (`app/modules/public_log`, new `app/core/bidlog.py`, tests): `make perf AB=main` not required. The diff also
+  moves B15's `FakeClock` to `tests/_fake_clock.py`, so `test_b15_clock_step.py` is selected; near Addis midnight
+  its forged-bid test fails on its own (§4 B12i's row), so run the gate away from 23:30–00:30 Addis. Ran instead:
+  §1's B38 row. Command after the merge: `make gate DIFF=<merge>^1..<merge>`, AC power, `make dev` stopped, alone —
+  B38 report §3, §6 — before the demo
+- [ ] **B38 at its staging deploy** (0.13.47, no migration): the code only, any time (with B36's 0028 and B37's
+  0.13.46 if they go in one redeploy, 0028 first). Check: `GET /v1/drops/{id}/bids` on an ended engine-started drop
+  carries `resetS` and `clockLeftMs` on every row; staging's older drops (resumes before B21f, or started by a seed)
+  may show nulls — B38 report §6 — at the next redeploy, before drop-frontend ships F103's clocks
 - [ ] **Replace the placeholder support Telegram link before real users** (the owner, 7 Dec 2026, via drop-frontend's
   PM: "use dummy support telegram link for now"): `render.yaml` sets `SUPPORT_CHAT_URL` to
   `https://t.me/drop_support_placeholder`, which nobody at DROP owns (anyone could claim the handle and receive
@@ -2410,6 +2438,10 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   report §6 — with B12b's ingress work
 - [ ] The rate-limit work covers the OTP routes too (`/auth/otp/request`, `/auth/otp/verify`, `/auth/signup`,
   `/handles/check`, `/handles/suggest`), next to B16's own per-number and per-IP caps — plan §5 — take after B16
+- [ ] The bid log's clock-marks read (`_CLOCK_MARKS` in `app/modules/public_log/repo.py`) reads every ENGINE start
+  and ADMIN resume audit row of the drop with no `LIMIT`. Bounded today by how often admins pause a drop; cap it (or
+  null the drop past a cap) if pauses ever become automatic — B38 security-privacy NIT 1 (left) — with B12b's
+  read-cost work, or the next task that changes `public_log/repo.py`
   merges
 - [ ] A per-admin rate limit on support's revoke (`POST /admin/users/{userId}/sessions/revoke`), as the admin user
   search has — B16d security-privacy NIT 8 — the owner's call, before any hosted admin console
@@ -2525,6 +2557,13 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   B12d (its D6): nothing has written these rows since B25a, B12c's window already bounds them, and the data shape
   is `tests/_drops.legacy_gate_postpone`'s audit row — B12c ledger-money FYI, report §4 — B12i, optional (same
   module; puts ledger-money on the panel if taken)
+- [ ] `tests/integration/test_b15_clock_step.py::test_a_bid_forged_past_a_following_resume_is_flagged` (B21i's test)
+  fails with an extra `spend_counter_mismatch` when run near Addis midnight: it forges bid 2's `accepted_at` ~20 min
+  after the resume, which can land on the next Addis day (assumed cause: the bid's Addis day then differs from its
+  `spend_counters` day). Fails the same on main: a time-of-day flake, not a B38 change. Fix in the test (freeze the database clock
+  away from midnight, or forge within the same Addis day), not in the invariant — B38 concurrency-clock review (found
+  on `task/B38`), the caller's note — B12i (same invariant and its tests), or the next task that touches
+  `test_b15_clock_step.py`; before the owed `make gate` / `make verify` runs, which select it
 
 ### B12e (from ### B12c: the money triggers, its own migration)
 
@@ -3040,3 +3079,6 @@ names (Appendix B, 25 Nov 2026). 004, 007 and 016 are done and closed there.
   looks for `../drop-frontend` next to the checkout. Resolve it from the main checkout (the parent of `git rev-parse
   --git-common-dir`) or set `DROP_FRONTEND_DIR` in the worktree sessions — seen at B34a's close — the next task that
   changes `tools/board.py`
+- [ ] B38's property test (`tests/property/test_b38_bid_clock_props.py`) never steps the database clock back, so the
+  time floor (`core.clock.bid_now`) is covered by the unit and integration tests only. Add backward steps to the
+  generated histories — B38 concurrency-clock NIT 3 (left, cosmetic) — the next task that changes `app/core/bidlog.py`

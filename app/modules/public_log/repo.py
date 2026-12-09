@@ -19,14 +19,29 @@ _DROP: Final = text(
     "d.last_bid_hash, d.closed_at, d.cancel_reason FROM drops d JOIN products p ON p.id = d.product_id "
     "WHERE d.id = :id AND d.status <> 'DRAFT' AND cardinality(p.images) > 0"
 )
-# UNIQUE (drop_id, seq) serves every page: oldest first forwards, newest first backwards (B19b).
-_BIDS_PAGE: Final = text(
-    "SELECT seq, user_id, handle, bid_number, accepted_at, prev_hash, hash FROM bids "
-    "WHERE drop_id = :d AND seq > :after ORDER BY seq LIMIT :n"
+# UNIQUE (drop_id, seq) serves every page: oldest first forwards, newest first backwards (B19b). B38: each
+# bid with its `deadline_after` and the previous bid's (`prev_deadline`, NULL for seq 1 or a missing one), by
+# the same index, so the first row of any page has it too (its clock: `core.bidlog`).
+_PAGE_COLUMNS: Final = (
+    "SELECT b.seq, b.user_id, b.handle, b.bid_number, b.accepted_at, b.prev_hash, b.hash, b.deadline_after, "
+    "p.deadline_after AS prev_deadline FROM bids b "
+    "LEFT JOIN bids p ON p.drop_id = b.drop_id AND p.seq = b.seq - 1 "
 )
+_BIDS_PAGE: Final = text(_PAGE_COLUMNS + "WHERE b.drop_id = :d AND b.seq > :after ORDER BY b.seq LIMIT :n")
 _BIDS_PAGE_DESC: Final = text(
-    "SELECT seq, user_id, handle, bid_number, accepted_at, prev_hash, hash FROM bids "
-    "WHERE drop_id = :d AND seq <= :upto ORDER BY seq DESC LIMIT :n"
+    _PAGE_COLUMNS + "WHERE b.drop_id = :d AND b.seq <= :upto ORDER BY b.seq DESC LIMIT :n"
+)
+# B38: the deadlines the engine's start and each resume set, from their audit rows (`audit_log_entity_idx`, as
+# `_CANCELLED_AT`): the two values only, so no admin id, reason or note leaves the database. The start: the
+# ENGINE's `drop.started` row (`lifecycle.start_drop`, the only way to LIVE since B07); a resume: every
+# `drop.resumed` row with its writer (`lifecycle.write_command_audit`'s ADMIN; any other nulls the drop's
+# clocks: fail closed, B38 review), its `deadlineAt` and `lastSeq` (since B21f; NULL on older rows). Each
+# resume needs a pause and two admins, so a drop has few.
+_CLOCK_MARKS: Final = text(
+    "SELECT action, actor_type, data->>'lastSeq' AS last_seq, data->>'deadlineAt' AS deadline_at "
+    "FROM audit_log "
+    "WHERE entity = 'drop' AND entity_id = :d AND (action = 'drop.resumed' "
+    "OR (action = 'drop.started' AND actor_type = 'ENGINE')) ORDER BY id"
 )
 _ALL_BIDS: Final = text(
     "SELECT seq, handle, bid_number, accepted_at, prev_hash, hash FROM bids WHERE drop_id = :d ORDER BY seq"
@@ -137,6 +152,12 @@ async def bids_page(conn: AsyncConnection, drop_id: uuid.UUID, after_seq: int, l
 async def bids_page_desc(conn: AsyncConnection, drop_id: uuid.UUID, upto: int, limit: int) -> list[Row[Any]]:
     """Bids with seq <= `upto`, newest first."""
     return list((await conn.execute(_BIDS_PAGE_DESC, {"d": drop_id, "upto": upto, "n": limit})).all())
+
+
+async def clock_marks(conn: AsyncConnection, drop_id: uuid.UUID) -> list[Row[Any]]:
+    """B38: the drop's ENGINE `drop.started` and its `drop.resumed` audit rows: (action, actor_type, lastSeq,
+    deadlineAt)."""
+    return list((await conn.execute(_CLOCK_MARKS, {"d": drop_id})).all())
 
 
 async def all_bids(conn: AsyncConnection, drop_id: uuid.UUID) -> list[Row[Any]]:

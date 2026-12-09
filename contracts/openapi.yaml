@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: DROP API
-  version: 0.13.46
+  version: 0.13.47
   description: |
     Contract between drop-backend (owner) and drop-frontend (mini-app + admin).
     This file is the source of truth. FastAPI routes must match it; CI fails on drift
@@ -1610,7 +1610,9 @@ paths:
         carries what its hash covers (`handle` as hashed, `bidNumber`, `acceptedAt`), its `prevHash` and its `hash`:
         the rows of
         `GET /public/drops/{dropId}/log.csv` (TDD §8.1). Any published drop: a SCHEDULED or POSTPONED drop has no
-        bids. `phoneMask` follows the bidder's current choice (null unless they opted in).
+        bids. `phoneMask` follows the bidder's current choice (null unless they opted in). Each bid also carries its
+        clock (0.13.47, not hashed, not in `log.csv`): `clockLeftMs`, the time left when it was accepted, and
+        `resetS`, the clock right after it.
       security: [{}, { bearer: [] }]
       parameters:
         - name: afterSeq
@@ -4583,13 +4585,39 @@ components:
 
     PublicBid:
       type: object
-      required: [seq, handle, bidNumber, acceptedAt, prevHash, hash, phoneMask]
+      required: [seq, handle, bidNumber, acceptedAt, resetS, clockLeftMs, prevHash, hash, phoneMask]
       additionalProperties: false
       properties:
         seq: { type: integer, minimum: 1 }
         handle: { type: string, description: The handle as it was hashed with the bid }
         bidNumber: { type: integer, minimum: 1, maximum: 10 }
         acceptedAt: { type: string, format: date-time }
+        resetS:
+          type: [integer, "null"]
+          minimum: 1
+          example: 10
+          description: >-
+            (0.13.47) The clock right after this bid, in whole seconds rounded up: ceil((the deadline after the bid −
+            `acceptedAt`) / 1000), as the bid's own transaction set it. It is the phase's reset (`Phase.resetS`)
+            whenever the reset set the deadline, which is almost every bid. A bid never shortens the clock: when the
+            deadline in force was later than `acceptedAt` + the reset (a bid soon after a step down to a shorter
+            reset, or soon after a resume that left more time), the bid didn't move it, and `resetS` is the clock as
+            it stood, rounded up. Not hashed: `log.csv` and the chain don't carry it. Null only for a row whose
+            deadline isn't after its time, which the bid path never writes.
+        clockLeftMs:
+          type: [integer, "null"]
+          minimum: 0
+          example: 3412
+          description: >-
+            (0.13.47) The time left on the deadline in force when the bid was accepted, in ms: that deadline −
+            `acceptedAt`. The deadline in force is the one a resume set, when the drop was paused and resumed since
+            the previous bid; else the previous bid's deadline; for the first bid, the drop's first deadline (its
+            actual start + the first phase's reset). A pause uses none of it. The clock right after the bid is
+            max(`clockLeftMs`, `resetS` × 1000) to the second. Not hashed. Null where the server's records can't
+            give it exactly, never a guess: every bid of a drop paused and resumed before 29 Nov 2026 (its resume
+            records don't say which bid came before them), the first bid of a drop that wasn't started by the
+            engine (test and dev data: `make seed`, `make seed-drop`) unless a resume came before it, and a broken
+            record.
         prevHash: { type: string, pattern: "^[0-9a-f]{64}$", description: The genesis hash for seq 1 }
         hash: { type: string, pattern: "^[0-9a-f]{64}$" }
         phoneMask: { type: [string, "null"], pattern: "^\\+251 [0-9]•• ••• •[0-9]{2}$", description: Only if the bidder opted in (their current choice) }

@@ -25,6 +25,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.core.bidlog import ResumeMark, clock_left_ms, read_resumes, read_start_deadline, reset_s
 from app.core.clock import Phase, from_ms, to_ms
 from app.core.drop_codes import parse as parse_code
 from app.core.fees import gross_spend  # B22b: moved to app/core (one formula with My drops)
@@ -50,6 +51,7 @@ RESULT_STATUSES: Final = frozenset(
     {"AWARDED", "NO_WINNER", "FULFILLED", "FORFEITED", "CANCELLED", "POSTPONED"}
 )
 REFUND_STATUSES: Final = frozenset({"CANCELLED", "POSTPONED"})
+ADMIN_ACTOR: Final = "ADMIN"  # B38: the writer of `drop.resumed` (`lifecycle.write_command_audit`)
 WON_STATUSES: Final = frozenset({"AWARDED", "FULFILLED", "FORFEITED"})
 CLOSED_STATUSES: Final = WON_STATUSES | {"NO_WINNER"}  # ended by the clock: `closed_at` (B19b's `endedAt`)
 # B21b (ADR-019 §4, O5): the bid log is public before the start and once the drop ends, and `log.csv` once
@@ -157,18 +159,47 @@ async def bids_page(
     else:
         rows = await repo.bids_page(conn, drop_id, after_seq, limit)
     masks = await public_identities(conn, (r.user_id for r in rows))
+    start, resumes = await _clock_marks(conn, drop_id) if rows else (None, ())
     return [
         {
             "seq": int(r.seq),
             "handle": r.handle,
             "bidNumber": int(r.bid_number),
             "acceptedAt": iso_ms(r.accepted_at),
+            **_bid_clock(r, start, resumes),
             "prevHash": bytes(r.prev_hash).hex(),
             "hash": bytes(r.hash).hex(),
             "phoneMask": ident.phone_mask if (ident := masks.get(r.user_id)) is not None else None,
         }
         for r in rows
     ]
+
+
+async def _clock_marks(
+    conn: AsyncConnection, drop_id: uuid.UUID
+) -> tuple[int | None, tuple[ResumeMark, ...] | None]:
+    """B38: the first deadline the engine's start set and the drop's resumes (`core.bidlog`), from their audit
+    rows, in the page's snapshot. A resume row not written by the admin command (`ADMIN_ACTOR`) is read as
+    unreadable, so it nulls the drop's clocks rather than being skipped (fail closed, B38 review)."""
+    rows = await repo.clock_marks(conn, drop_id)
+    start = read_start_deadline([r.deadline_at for r in rows if r.action == "drop.started"])
+    resumes = read_resumes(
+        (r.last_seq if r.actor_type == ADMIN_ACTOR else None, r.deadline_at)
+        for r in rows
+        if r.action == "drop.resumed"
+    )
+    return start, resumes
+
+
+def _bid_clock(row: Any, start: int | None, resumes: tuple[ResumeMark, ...] | None) -> dict[str, int | None]:
+    """B38: `resetS` and `clockLeftMs` of one page row (null where they can't be exact: `core.bidlog`)."""
+    seq, accepted = int(row.seq), to_ms(row.accepted_at)
+    prev_row = None if row.prev_deadline is None else to_ms(row.prev_deadline)
+    prev = start if seq == 1 else prev_row
+    return {
+        "resetS": reset_s(accepted, to_ms(row.deadline_after)),
+        "clockLeftMs": clock_left_ms(seq=seq, accepted_ms=accepted, prev_deadline_ms=prev, resumes=resumes),
+    }
 
 
 LogRow = tuple[int, str, int, str, str, str]
